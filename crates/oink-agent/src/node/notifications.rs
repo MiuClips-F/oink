@@ -11,55 +11,6 @@ use std::collections::HashMap;
 
 const CAPABILITY: &str = "oink.notify/1";
 const MICROPHONE_CAPABILITY: &str = "oink.notify.microphone/1";
-const GAME_REENTRY_INTERVAL: Duration = Duration::from_secs(5 * 60);
-
-// Count sleep on both platforms, independently of changes to the wall clock.
-// std::time::Instant can stop during sleep on macOS.
-#[cfg(target_os = "macos")]
-fn game_notice_time() -> Duration {
-    unsafe extern "C" {
-        fn clock_gettime_nsec_np(clock_id: libc::clockid_t) -> u64;
-    }
-    // SAFETY: CLOCK_MONOTONIC_RAW is a valid Darwin clock and takes no buffers.
-    Duration::from_nanos(unsafe { clock_gettime_nsec_np(libc::CLOCK_MONOTONIC_RAW) })
-}
-
-#[cfg(windows)]
-fn game_notice_time() -> Duration {
-    // SAFETY: the binding supplies the output pointer. Biased interrupt time
-    // includes sleep and hibernation, in units of 100 ns.
-    let ticks = unsafe { windows::Win32::System::WindowsProgramming::QueryInterruptTimePrecise() };
-    Duration::from_nanos(ticks.saturating_mul(100))
-}
-
-#[derive(Debug, Default)]
-enum GameNoticeState {
-    // Startup On can produce an exit before we ever see an entry.
-    #[default]
-    Unknown,
-    Active,
-    Exited(Duration),
-}
-
-impl GameNoticeState {
-    /// Return true to show an eligible entry or clear a banner on exit.
-    /// Repeated states cannot extend the banner or restart the interval.
-    fn transition(&mut self, on: bool, now: Duration) -> bool {
-        if on {
-            match std::mem::replace(self, Self::Active) {
-                Self::Unknown => true,
-                Self::Active => false,
-                Self::Exited(at) => now.saturating_sub(at) >= GAME_REENTRY_INTERVAL,
-            }
-        } else if matches!(self, Self::Exited(_)) {
-            false
-        } else {
-            *self = Self::Exited(now);
-            true
-        }
-    }
-}
-
 /// A rendering host keeps one slot per state family, independent of origin device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Family {
@@ -72,7 +23,7 @@ enum Family {
 impl Family {
     fn of(kind: u8) -> Option<Self> {
         match kind {
-            1 => Some(Self::Game),
+            1 | 2 => Some(Self::Game),
             3 | 6 => Some(Self::Pointer),
             4 => Some(Self::Keyboard),
             5 => Some(Self::Mouse),
@@ -119,7 +70,7 @@ pub(super) struct Notifications {
     pending: HashMap<u64, Pending>,
     origins: HashMap<u64, Origin>,
     last_local: Point,
-    game: GameNoticeState,
+    game: bool,
     pointer: bool,
     keyboard: bool,
     mouse: bool,
@@ -659,10 +610,6 @@ impl Node {
                     }
                     kind = if muted { 7 } else { 8 };
                 }
-                // Kind 2 remains reserved for game exits on older peers.
-                if kind == 2 {
-                    return;
-                }
                 let level = match level {
                     0 => NotificationLevel::Notice,
                     1 => NotificationLevel::Info,
@@ -732,7 +679,15 @@ impl Node {
     }
     pub(super) fn notification_status(&self, event: &StatusEvent) {
         let (kind, on) = match event {
-            StatusEvent::LocalGameMode(active) => (1, *active),
+            StatusEvent::LocalGameMode { active, origin } => {
+                // Banners answer what a person did. The platform detector can take
+                // an application's own invisible cursor image for a captured pointer
+                // and hand the evidence back moments later, which is not a switch.
+                if *origin == GameOrigin::Detected {
+                    return;
+                }
+                (1, *active)
+            }
             StatusEvent::LocalPointerLock(locked) => (3, *locked),
             StatusEvent::KeyboardDisabled(disabled) => (4, *disabled),
             StatusEvent::MouseDisabled(disabled) => (5, *disabled),
@@ -743,15 +698,21 @@ impl Node {
             if state.stopped {
                 return;
             }
-            let transition = match kind {
-                1 => state.game.transition(on, game_notice_time()),
-                3 => std::mem::replace(&mut state.pointer, on) != on,
-                5 => std::mem::replace(&mut state.mouse, on) != on,
-                _ => std::mem::replace(&mut state.keyboard, on) != on,
+            let current = match kind {
+                1 => &mut state.game,
+                3 => &mut state.pointer,
+                5 => &mut state.mouse,
+                _ => &mut state.keyboard,
             };
-            if !transition {
+            // A manual LocalGameMode already reached here as an authoritative
+            // owner transition. Its first event can be an exit from startup On,
+            // even though this observer never saw the matching entry, and a
+            // detected edge never updates this slot, so the game kind is exempt
+            // from the same-state test instead of losing that exit.
+            if *current == on && kind != 1 {
                 return;
             }
+            *current = on;
             // A state-caused banner lives only while that authoritative cause
             // holds. Retire its pending action and native/remote surface together;
             // keeping only a disabled Undo would leave a misleading stale banner.
@@ -766,7 +727,7 @@ impl Node {
                 None
             }
         };
-        if !on && kind != 3 {
+        if !on && !matches!(kind, 1 | 3) {
             if let Some(id) = dismiss {
                 self.dismiss_notification_immediately(id);
             }
@@ -774,7 +735,11 @@ impl Node {
         }
         // Kind 6 is owner-local, like kind 5: it never changes the frozen wire
         // notification kind vocabulary (owner notices select a local screen).
-        let notice = if on { kind } else { 6 };
+        let notice = match (kind, on) {
+            (1, false) => 2,
+            (3, false) => 6,
+            _ => kind,
+        };
         let action = match notice {
             1 => Some(Undo::GameOff),
             3 => Some(Undo::PointerUnlock),
@@ -783,7 +748,7 @@ impl Node {
             _ => None,
         };
         let request = Notification {
-            level: if notice == 1 {
+            level: if matches!(notice, 1 | 2) {
                 NotificationLevel::Info
             } else {
                 NotificationLevel::Notice
@@ -839,26 +804,20 @@ fn disable_hint(language: crate::config::UiLanguage, kind: u8, mac: bool) -> Str
         .join("+");
     match language {
         SimplifiedChinese => format!("按住 {chord} 1 秒解除"),
-        TraditionalChinese => format!("按住 {chord} 1 秒解除"),
         Japanese => format!("{chord} を1秒間押し続けると解除"),
         Korean => format!("{chord} 키를 1초 동안 눌러 해제"),
-        BrazilianPortuguese => format!("Segure {chord} por 1 segundo para reativar"),
-        English | Auto => format!("Hold {chord} for 1 second to re-enable"),
+        _ => format!("Hold {chord} for 1 second to re-enable"),
     }
 }
 
 fn copy(language: crate::config::UiLanguage, kind: u8) -> &'static str {
     use crate::config::UiLanguage::*;
-    // Keep wire identifiers stable across the removed game-exit translation.
-    let index = match kind {
-        0 | 1 => usize::from(kind),
-        2 => unreachable!("game exits are silent"),
-        _ => usize::from(kind.min(8) - 1),
-    };
+    let index = usize::from(kind.min(8));
     match language {
         SimplifiedChinese => [
             "撤销",
             "已进入游戏模式",
+            "已退出游戏模式",
             "已锁定指针",
             "已禁用本机键盘",
             "已禁用本机鼠标",
@@ -866,19 +825,10 @@ fn copy(language: crate::config::UiLanguage, kind: u8) -> &'static str {
             "共享麦克风已静音",
             "共享麦克风已解除静音",
         ][index],
-        TraditionalChinese => [
-            "復原",
-            "已進入遊戲模式",
-            "已鎖定指標",
-            "已停用本機鍵盤",
-            "已停用本機滑鼠",
-            "指標鎖定已解除",
-            "共享麥克風已靜音",
-            "共享麥克風已取消靜音",
-        ][index],
         Japanese => [
             "元に戻す",
             "ゲームモードが有効になりました",
+            "ゲームモードが無効になりました",
             "ポインターをロックしました",
             "このデバイスのキーボードを無効にしました",
             "このデバイスのマウスを無効にしました",
@@ -889,6 +839,7 @@ fn copy(language: crate::config::UiLanguage, kind: u8) -> &'static str {
         Korean => [
             "실행 취소",
             "게임 모드가 켜졌습니다",
+            "게임 모드가 꺼졌습니다",
             "포인터가 잠겼습니다",
             "이 기기의 키보드가 비활성화되었습니다",
             "이 기기의 마우스가 비활성화되었습니다",
@@ -896,19 +847,10 @@ fn copy(language: crate::config::UiLanguage, kind: u8) -> &'static str {
             "공유 마이크가 음소거되었습니다",
             "공유 마이크의 음소거가 해제되었습니다",
         ][index],
-        BrazilianPortuguese => [
-            "Desfazer",
-            "Modo de jogo ativado",
-            "Ponteiro travado",
-            "Teclado deste dispositivo desativado",
-            "Mouse deste dispositivo desativado",
-            "Ponteiro destravado",
-            "Microfone compartilhado silenciado",
-            "Microfone compartilhado reativado",
-        ][index],
-        English | Auto => [
+        _ => [
             "Undo",
             "Entered game mode",
+            "Left game mode",
             "Pointer locked",
             "This device's keyboard disabled",
             "This device's mouse disabled",
@@ -963,14 +905,9 @@ mod tests {
         use crate::config::UiLanguage::*;
         for (language, expected) in [
             (SimplifiedChinese, "按住 Ctrl+Alt+Shift+U 1 秒解除"),
-            (TraditionalChinese, "按住 Ctrl+Alt+Shift+U 1 秒解除"),
             (English, "Hold Ctrl+Alt+Shift+U for 1 second to re-enable"),
             (Japanese, "Ctrl+Alt+Shift+U を1秒間押し続けると解除"),
             (Korean, "Ctrl+Alt+Shift+U 키를 1초 동안 눌러 해제"),
-            (
-                BrazilianPortuguese,
-                "Segure Ctrl+Alt+Shift+U por 1 segundo para reativar",
-            ),
         ] {
             for kind in [4, 5] {
                 assert_eq!(disable_hint(language, kind, false), expected);
@@ -979,7 +916,7 @@ mod tests {
                     expected.replace("Ctrl+Alt", "Control+Option")
                 );
             }
-            for kind in [0, 1, 3] {
+            for kind in [0, 1, 2, 3] {
                 assert!(disable_hint(language, kind, false).is_empty());
             }
         }
@@ -1112,7 +1049,6 @@ mod tests {
         for (language, muted, unmuted) in [
             (English, "Shared microphone muted", "Shared microphone unmuted"),
             (SimplifiedChinese, "共享麦克风已静音", "共享麦克风已解除静音"),
-            (TraditionalChinese, "共享麥克風已靜音", "共享麥克風已取消靜音"),
             (
                 Japanese,
                 "共有マイクをミュートしました",
@@ -1122,11 +1058,6 @@ mod tests {
                 Korean,
                 "공유 마이크가 음소거되었습니다",
                 "공유 마이크의 음소거가 해제되었습니다",
-            ),
-            (
-                BrazilianPortuguese,
-                "Microfone compartilhado silenciado",
-                "Microfone compartilhado reativado",
             ),
         ] {
             assert_eq!(copy(language, 7), muted);
@@ -1160,7 +1091,10 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let node = Node::prepare(options(home.path())).unwrap();
         for event in [
-            StatusEvent::LocalGameMode(true),
+            StatusEvent::LocalGameMode {
+                active: true,
+                origin: oink_routing::GameOrigin::Manual,
+            },
             StatusEvent::LocalPointerLock(true),
             StatusEvent::KeyboardDisabled(true),
             StatusEvent::MouseDisabled(true),
@@ -1170,168 +1104,148 @@ mod tests {
         assert_eq!(lock(&node.inner.notifications).origins.len(), 4);
         node.notify(request()).unwrap();
         node.notify(request()).unwrap();
-        node.notification_status(&StatusEvent::LocalGameMode(false));
+        node.notification_status(&StatusEvent::LocalGameMode {
+            active: false,
+            origin: oink_routing::GameOrigin::Manual,
+        });
         node.notification_status(&StatusEvent::LocalPointerLock(false));
-        assert_eq!(lock(&node.inner.notifications).origins.len(), 5);
+        assert_eq!(lock(&node.inner.notifications).origins.len(), 6);
         node.notification_status(&StatusEvent::KeyboardDisabled(false));
         node.notification_status(&StatusEvent::MouseDisabled(false));
-        assert_eq!(lock(&node.inner.notifications).origins.len(), 3);
+        assert_eq!(lock(&node.inner.notifications).origins.len(), 4);
     }
 
     #[tokio::test]
-    async fn pointer_notices_replace_in_both_directions_without_retaining_old_undo() {
-        let home = tempfile::tempdir().unwrap();
-        let node = Node::prepare(options(home.path())).unwrap();
-        let mut retired = Vec::new();
-        for on in [true, false, true, false, true] {
-            node.notification_status(&StatusEvent::LocalPointerLock(on));
-            let state = lock(&node.inner.notifications);
-            assert_eq!(state.pending.len(), 1, "only the latest family notice keeps an action");
-            assert_eq!(
-                state.origins.len(),
-                1,
-                "only the latest family notice keeps a click route"
-            );
-            let (&surface, origin) = state.origins.iter().next().unwrap();
-            assert!(retired.iter().all(|id| !state.origins.contains_key(id)));
-            assert_eq!(state.pending[&origin.id].action.is_some(), on);
-            retired.push(surface);
-        }
-    }
-
-    #[test]
-    fn game_notice_interval_starts_at_each_real_exit() {
-        let mut game = GameNoticeState::default();
-        let ms = Duration::from_millis;
-        assert!(game.transition(true, ms(0)));
-        assert!(game.transition(false, ms(1)));
-        assert!(!game.transition(true, ms(300_000)), "one millisecond too soon");
-        assert!(!game.transition(true, ms(300_001)), "no delayed banner while active");
-        assert!(game.transition(false, ms(301_000)));
-        assert!(
-            !game.transition(true, ms(301_200)),
-            "silent entry still had a real exit"
-        );
-        assert!(game.transition(false, ms(302_000)));
-        assert!(
-            !game.transition(false, ms(303_000)),
-            "duplicate exit cannot extend the interval"
-        );
-        assert!(game.transition(true, ms(602_000)), "exactly five minutes");
-    }
-
-    #[tokio::test]
-    async fn repeated_game_entries_do_not_renew_the_banner_or_expired_undo() {
-        let home = tempfile::tempdir().unwrap();
-        let node = Node::prepare(options(home.path())).unwrap();
-        let enter = StatusEvent::LocalGameMode(true);
-        node.notification_status(&enter);
-        let id = lock(&node.inner.notifications).game_id.unwrap();
-        let expiry = lock(&node.inner.notifications).pending[&id].expires.unwrap();
-        node.notification_status(&enter);
-        {
-            let mut state = lock(&node.inner.notifications);
-            assert_eq!(state.pending[&id].expires, Some(expiry));
-            state.prune(expiry);
-        }
-        node.notification_status(&enter);
-        let state = lock(&node.inner.notifications);
-        assert_eq!(state.next, id);
-        assert!(state.pending.is_empty());
-        assert!(state.origins.is_empty());
-    }
-
-    #[tokio::test]
-    async fn game_notice_filtering_still_tracks_exits() {
-        for level in ["minimal", "disabled"] {
+    async fn state_families_replace_in_both_directions_without_retaining_old_undo() {
+        for game in [false, true] {
             let home = tempfile::tempdir().unwrap();
             let node = Node::prepare(options(home.path())).unwrap();
-            let set_level = |value: &str| {
-                node.set_ui_preferences(
-                    serde_json::from_value(serde_json::json!({"notification_level": value})).unwrap(),
-                )
-                .unwrap();
+            let event = |on| {
+                if game {
+                    StatusEvent::LocalGameMode {
+                        active: on,
+                        origin: oink_routing::GameOrigin::Manual,
+                    }
+                } else {
+                    StatusEvent::LocalPointerLock(on)
+                }
             };
-            set_level(level);
-            node.notification_status(&StatusEvent::LocalGameMode(true));
-            node.notification_status(&StatusEvent::LocalGameMode(false));
-            set_level("default");
-            node.notification_status(&StatusEvent::LocalGameMode(true));
-            assert_eq!(lock(&node.inner.notifications).next, 0);
+            let mut retired = Vec::new();
+            for on in [true, false, true, false, true] {
+                node.notification_status(&event(on));
+                let state = lock(&node.inner.notifications);
+                assert_eq!(state.pending.len(), 1, "only the latest family notice keeps an action");
+                assert_eq!(
+                    state.origins.len(),
+                    1,
+                    "only the latest family notice keeps a click route"
+                );
+                let (&surface, origin) = state.origins.iter().next().unwrap();
+                assert!(retired.iter().all(|id| !state.origins.contains_key(id)));
+                assert_eq!(state.pending[&origin.id].action.is_some(), on);
+                retired.push(surface);
+            }
         }
     }
 
     #[tokio::test]
     async fn game_banners_ignore_pointer_departure_and_return() {
         use oink_routing::{GameMode, Packet, control::ControlMsg};
-        for auto in [false, true] {
-            let home = tempfile::tempdir().unwrap();
-            let node = Node::prepare(options(home.path())).unwrap();
-            let (mut router, peer) = game_notice_router(&node);
+        let home = tempfile::tempdir().unwrap();
+        let node = Node::prepare(options(home.path())).unwrap();
+        let (mut router, peer) = game_notice_router(&node);
+        game_notice_outputs(&node, &mut router);
+        router.set_game_mode(GameMode::On);
+        game_notice_outputs(&node, &mut router);
+        let entry = lock(&node.inner.notifications).game_id.unwrap();
+        let count = lock(&node.inner.notifications).next;
+        game_notice_focus_away(&mut router, peer);
+        game_notice_outputs(&node, &mut router);
+        {
+            let state = lock(&node.inner.notifications);
+            assert_eq!(state.next, count, "pointer departure must not raise a game-exit banner");
+            assert_eq!(state.game_id, Some(entry));
+        }
+        // The other holder's real game transitions are not ours either.
+        for active in [true, false] {
+            router.input_message(
+                peer,
+                Packet::Control(ControlMsg::GameMode {
+                    epoch: router.focus().epoch,
+                    generation: 1,
+                    mode: GameMode::On,
+                    detected: false,
+                    active,
+                    cursor_hiding_cause_available: None,
+                }),
+                2,
+            );
             game_notice_outputs(&node, &mut router);
-            if auto {
-                router.set_pointer_captured(true);
-            } else {
-                router.set_game_mode(GameMode::On);
-            }
-            game_notice_outputs(&node, &mut router);
-            let entry = lock(&node.inner.notifications).game_id.unwrap();
-            let count = lock(&node.inner.notifications).next;
-            game_notice_focus_away(&mut router, peer);
-            game_notice_outputs(&node, &mut router);
-            {
-                let state = lock(&node.inner.notifications);
-                assert_eq!(state.next, count, "pointer departure must preserve the game banner");
-                assert_eq!(state.game_id, Some(entry));
-            }
-            // The other holder's real game transitions are not ours either.
-            for active in [true, false] {
-                router.input_message(
-                    peer,
-                    Packet::Control(ControlMsg::GameMode {
-                        epoch: router.focus().epoch,
-                        generation: 1,
-                        mode: GameMode::On,
-                        detected: false,
-                        active,
-                        cursor_hiding_cause_available: None,
-                    }),
-                    2,
-                );
-                game_notice_outputs(&node, &mut router);
-                assert_eq!(lock(&node.inner.notifications).next, count);
-            }
-            router.return_pointer_home();
-            assert_eq!(router.focus().holder, node.id());
-            assert!(router.game_mode().active);
+            assert_eq!(lock(&node.inner.notifications).next, count);
+        }
+        router.return_pointer_home();
+        assert_eq!(router.focus().holder, node.id());
+        assert!(router.game_mode().active);
+        game_notice_outputs(&node, &mut router);
+        assert_eq!(
+            lock(&node.inner.notifications).next,
+            count,
+            "pointer return must not raise a game-entry banner"
+        );
+        router.toggle_game_mode();
+        game_notice_outputs(&node, &mut router);
+        let state = lock(&node.inner.notifications);
+        assert_eq!(state.next, count + 1, "actual game exit still raises one banner");
+        assert!(state.game_id.is_none());
+        assert_eq!(state.pending.values().next().unwrap().level, NotificationLevel::Info);
+    }
+
+    #[tokio::test]
+    async fn detected_game_edges_never_raise_banners() {
+        use oink_routing::GameMode;
+        let home = tempfile::tempdir().unwrap();
+        let node = Node::prepare(options(home.path())).unwrap();
+        let (mut router, _peer) = game_notice_router(&node);
+        let mut settings = router.config().settings.clone();
+        // Auto is the only mode that consults the platform detector, and it is the
+        // mode an application's own invisible cursor image can satisfy by accident.
+        settings.game_mode_preference = GameMode::Auto;
+        router.set_settings(settings);
+        game_notice_outputs(&node, &mut router);
+        let count = lock(&node.inner.notifications).next;
+        for detected in [true, false, true, false, true] {
+            router.set_pointer_captured(detected);
             game_notice_outputs(&node, &mut router);
             assert_eq!(
                 lock(&node.inner.notifications).next,
                 count,
-                "pointer return must not raise a game-entry banner"
+                "a platform edge is not a person switching the mode"
             );
-            if auto {
-                router.set_pointer_captured(false);
-            } else {
-                router.toggle_game_mode();
-            }
+            assert!(lock(&node.inner.notifications).game_id.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn pausing_and_resuming_never_raise_game_banners() {
+        use oink_routing::GameMode;
+        let home = tempfile::tempdir().unwrap();
+        let node = Node::prepare(options(home.path())).unwrap();
+        let (mut router, _peer) = game_notice_router(&node);
+        let mut settings = router.config().settings.clone();
+        settings.game_mode_preference = GameMode::On;
+        router.set_settings(settings);
+        game_notice_outputs(&node, &mut router);
+        let count = lock(&node.inner.notifications).next;
+        assert_eq!(count, 1, "the preference edit itself is a manual entry");
+        for paused in [true, false, true, false] {
+            // Pausing drops the mode and resuming restores it; neither is a switch.
+            router.set_paused(paused);
             game_notice_outputs(&node, &mut router);
-            for _ in 0..10 {
-                for on in [true, false] {
-                    if auto {
-                        router.set_pointer_captured(on);
-                    } else {
-                        router.toggle_game_mode();
-                    }
-                    assert_eq!(router.game_mode().active, on);
-                    game_notice_outputs(&node, &mut router);
-                }
-            }
-            let state = lock(&node.inner.notifications);
-            assert_eq!(state.next, count, "quick exits and reentries stay silent");
-            assert!(state.game_id.is_none());
-            assert!(state.pending.is_empty());
-            assert!(state.origins.is_empty());
+            assert_eq!(
+                lock(&node.inner.notifications).next,
+                count,
+                "pause round trip must not raise a game banner"
+            );
         }
     }
 
@@ -1352,18 +1266,16 @@ mod tests {
         // Both edits must remain ordered even though the focus snapshot never
         // changes and the final owner state equals the initial inactive state.
         game_notice_outputs(&node, &mut router);
-        assert_eq!(lock(&node.inner.notifications).next, count + 1);
-        assert!(lock(&node.inner.notifications).pending.is_empty());
-        settings.game_mode_preference = GameMode::On;
-        router.set_settings(settings);
+        assert_eq!(lock(&node.inner.notifications).next, count + 2);
+        assert!(!lock(&node.inner.notifications).game);
+        router.set_settings(settings); // repeated Off is not another exit
         router.return_pointer_home();
         game_notice_outputs(&node, &mut router);
-        assert!(router.game_mode().active);
-        assert_eq!(lock(&node.inner.notifications).next, count + 1);
+        assert_eq!(lock(&node.inner.notifications).next, count + 2);
     }
 
     #[tokio::test]
-    async fn game_exit_from_startup_on_suppresses_the_first_reentry() {
+    async fn game_exit_banner_does_not_require_an_observed_entry() {
         use oink_routing::{GameMode, Os, Router, RouterConfig, SimpleLayout};
         let home = tempfile::tempdir().unwrap();
         let node = Node::prepare(options(home.path())).unwrap();
@@ -1373,12 +1285,9 @@ mod tests {
         router.toggle_game_mode();
         game_notice_outputs(&node, &mut router);
         let state = lock(&node.inner.notifications);
-        assert_eq!(state.next, 0);
-        assert!(matches!(state.game, GameNoticeState::Exited(_)));
-        drop(state);
-        router.toggle_game_mode();
-        game_notice_outputs(&node, &mut router);
-        assert_eq!(lock(&node.inner.notifications).next, 0);
+        assert_eq!(state.next, 1);
+        assert!(!state.game);
+        assert_eq!(state.pending.values().next().unwrap().action, None);
     }
 
     #[tokio::test]
@@ -1599,54 +1508,13 @@ mod tests {
     }
 
     #[test]
-    fn every_notification_is_translated_in_every_language() {
-        use crate::config::UiLanguage::*;
-        for language in [
-            SimplifiedChinese,
-            TraditionalChinese,
-            Japanese,
-            Korean,
-            BrazilianPortuguese,
-        ] {
-            let kinds = [0, 1, 3, 4, 5, 6, 7, 8];
-            for kind in kinds {
-                assert!(!copy(language, kind).trim().is_empty(), "{language:?} {kind}");
-                assert_ne!(copy(language, kind), copy(English, kind), "{language:?} {kind}");
-            }
-            // The Simplified and Traditional texts are separate translations.
-            if language != SimplifiedChinese {
-                for kind in kinds {
-                    assert_ne!(
-                        copy(language, kind),
-                        copy(SimplifiedChinese, kind),
-                        "{language:?} {kind}"
-                    );
-                }
-            }
-        }
-        // An out-of-range kind reuses the last entry in every language.
-        for language in [
-            English,
-            SimplifiedChinese,
-            TraditionalChinese,
-            Japanese,
-            Korean,
-            BrazilianPortuguese,
-        ] {
-            assert_eq!(copy(language, u8::MAX), copy(language, 8));
-        }
-    }
-
-    #[test]
     fn pointer_release_copy_is_localized() {
         use crate::config::UiLanguage::*;
         for (language, expected) in [
             (SimplifiedChinese, "指针锁定已解除"),
-            (TraditionalChinese, "指標鎖定已解除"),
             (English, "Pointer lock released"),
             (Japanese, "ポインターのロックを解除しました"),
             (Korean, "포인터 잠금이 해제되었습니다"),
-            (BrazilianPortuguese, "Ponteiro destravado"),
         ] {
             assert_eq!(copy(language, 6), expected);
         }
@@ -1907,6 +1775,7 @@ mod remote_tests {
 mod owner_tests {
     use super::*;
     use crate::snapshot_tests::{common, pair, until};
+    use oink_foundation::input::{CapturedEvent, InputEvent, KeyCode, SourceKind};
     use oink_routing::LayoutQuery;
     use oink_test_support::input::FakeInput;
 
@@ -1922,7 +1791,7 @@ mod owner_tests {
         let input_a = Arc::new(FakeInput::new());
         input_a.set_cursor(Point::new(200., 200.));
         let mut options_a = super::tests::options(home_a.path());
-        options_a.input = input_a;
+        options_a.input = input_a.clone();
         let a = Node::start(options_a).await.unwrap();
         let b = Node::prepare(super::tests::options(home_b.path())).unwrap();
         let mut profile = Node::offer_profile();
@@ -1945,7 +1814,18 @@ mod owner_tests {
             })
         })
         .await;
-        call(&a, api::Request::ReturnPointerHome).await;
+        for pressed in [true, false] {
+            input_a.feed(&CapturedEvent {
+                physical: true,
+                event: InputEvent::Key {
+                    code: KeyCode::keyboard(4),
+                    pressed,
+                },
+                source: SourceKind::Keyboard,
+                time_us: 0,
+                cursor: None,
+            });
+        }
         until("requester owns pointer, affected owner does not", || {
             a.input_status().unwrap().pointer_focus
                 && !b.input_status().unwrap().pointer_focus
@@ -2348,41 +2228,31 @@ mod owner_tests {
         let release = *lock(&owner.inner.notifications).pending.keys().next().unwrap();
         assert!(lock(&owner.inner.notifications).pending[&release].action.is_none());
         owner.dismiss_notification(release);
-        owner.notification_status(&StatusEvent::LocalGameMode(true));
+        owner.notification_status(&StatusEvent::LocalGameMode {
+            active: true,
+            origin: oink_routing::GameOrigin::Manual,
+        });
         let id = lock(&owner.inner.notifications).game_id.unwrap();
         assert_only_owner(&requester, &owner, id, Undo::GameOff);
         assert_eq!(
             lock(&owner.inner.notifications).pending[&id].level,
             NotificationLevel::Info
         );
-        // A legacy exit sent by another device cannot replace our own entry.
-        let exit = dto::NotifyShow::from_raw(
-            [
-                (1, 1u64.write()),
-                (2, V::Text("right".into())),
-                (3, 1u8.write()),
-                (4, V::Text("legacy".into())),
-                (5, V::Text(String::new())),
-                (6, false.write()),
-                (7, false.write()),
-                (8, 2u8.write()),
-            ]
-            .into(),
-        )
-        .unwrap();
-        owner.receive_notification(requester.id(), Message::NotifyShow(exit));
-        assert_only_owner(&requester, &owner, id, Undo::GameOff);
-        owner.notification_status(&StatusEvent::LocalGameMode(false));
-        owner.notification_status(&StatusEvent::LocalGameMode(true));
+        owner.notification_status(&StatusEvent::LocalGameMode {
+            active: false,
+            origin: oink_routing::GameOrigin::Manual,
+        });
         {
             let state = lock(&owner.inner.notifications);
-            assert!(state.pending.is_empty(), "game exit retires Undo silently");
-            assert!(state.origins.is_empty());
+            assert_eq!(state.pending.len(), 1, "game exit replaces the entry notice");
+            let leave = state.pending.values().next().unwrap();
+            assert_eq!(leave.level, NotificationLevel::Info);
+            assert_eq!(leave.destination, owner.id());
+            assert!(leave.surface.is_some());
+            assert!(leave.action.is_none());
+            assert!(leave.expires.is_some());
         }
         assert!(lock(&requester.inner.notifications).origins.is_empty());
-        requester.notification_status(&StatusEvent::LocalGameMode(true));
-        let id = lock(&requester.inner.notifications).game_id.unwrap();
-        assert_only_owner(&owner, &requester, id, Undo::GameOff);
         requester.shutdown().await;
         owner.shutdown().await;
     }
