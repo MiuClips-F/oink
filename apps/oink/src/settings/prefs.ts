@@ -49,6 +49,8 @@ export interface Prefs {
     pollLimit: '125' | '250' | '500' | 'none';
     scrollInvert: boolean;
     forwardWheelByLines: boolean;
+    smoothScroll: boolean;
+    smoothScrollSpeed: '0.5' | '0.75' | '1' | '1.25' | '1.5' | '2';
     pointerGain: number;
     keepAwake: boolean;
     touchpadInject: boolean;
@@ -89,6 +91,8 @@ export const DEFAULT_PREFS: Prefs = {
     pollLimit: '125',
     scrollInvert: false,
     forwardWheelByLines: true,
+    smoothScroll: true,
+    smoothScrollSpeed: '1',
     pointerGain: 1,
     keepAwake: true,
     touchpadInject: true,

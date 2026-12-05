@@ -914,6 +914,47 @@ fn unavailable_contacts_are_effectively_disabled_without_rewriting_preference() 
 }
 
 #[test]
+fn smooth_scroll_preference_is_local_persisted_and_range_checked() {
+    crate::test_watchdog::run(module_path!(), "smooth scroll settings", Some(4), async {
+        let dir = tempfile::tempdir().unwrap();
+        let config = oink_test_support::network_config(dir.path().join("a"), "a", 0);
+        let node = start_with_clip(&config, &Displays::new("a"), None).await;
+        // Defaults: on, 1x — the settings row shows an enabled switch.
+        assert!(node.input_settings().unwrap().smooth_scroll);
+        assert_eq!(node.input_settings().unwrap().smooth_scroll_speed, 1.0);
+        assert!(node.settings().routing.smooth_scroll);
+        node.set_input_settings(
+            serde_json::from_value(serde_json::json!({
+                "smooth_scroll": false, "smooth_scroll_speed": 1.5
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(!node.input_settings().unwrap().smooth_scroll);
+        assert_eq!(node.input_settings().unwrap().smooth_scroll_speed, 1.5);
+        // The pair lands in routing, not in a flat key, and survives a reload.
+        let a_dir = dir.path().join("a");
+        let reloaded = crate::config::AgentConfig::load_from(&a_dir).unwrap();
+        assert!(!reloaded.settings.routing.smooth_scroll);
+        assert_eq!(reloaded.settings.routing.smooth_scroll_speed, 1.5);
+        let stored: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(a_dir.join("settings.json")).unwrap()).unwrap();
+        assert!(stored["local"]["routing"].get("smooth_scroll").is_some());
+        // Out-of-range speeds are rejected instead of being silently clamped.
+        assert!(
+            node.set_input_settings(serde_json::from_value(serde_json::json!({"smooth_scroll_speed": 8.0})).unwrap())
+                .is_err()
+        );
+        assert_eq!(
+            node.input_settings().unwrap().smooth_scroll_speed,
+            1.5,
+            "a rejected edit leaves the stored value alone"
+        );
+        node.shutdown().await;
+    });
+}
+
+#[test]
 fn local_contacts_capability_and_effective_preference_recover() {
     crate::test_watchdog::run(module_path!(), "contacts capability facts", Some(4), async {
         let dir = tempfile::tempdir().unwrap();

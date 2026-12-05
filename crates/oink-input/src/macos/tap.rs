@@ -1819,7 +1819,8 @@ fn owner_modifier_flags(
 
 fn marked_own_event(ev: &CGEvent) -> bool {
     let tag = CGEvent::integer_value_field(Some(ev), CGEventField::EventSourceUserData);
-    tag == MAGIC || cursor::owner::event_generation(tag).is_some()
+    // 平滑滚动帧与远程注入事件一样是本进程产出，绝不能再被自己路由一轮。
+    tag == MAGIC || super::smooth_scroll::marked(ev) || cursor::owner::event_generation(tag).is_some()
 }
 
 fn pointer_swallow(remote: bool, disabled: bool, pointer: bool, physical: bool) -> bool {
@@ -2323,13 +2324,19 @@ unsafe extern "C-unwind" fn callback(
     // Caps/NX events normally retain the local HIToolbox path. The keyboard guard
     // must override that exception, including untranslated keyboard/media keys.
     let keyboard_remote = s.keyboard_remote.load(Ordering::Acquire);
-    let swallow = native_swallow(
+    let mut swallow = native_swallow(
         keyboard_blocked,
         routed_swallow,
         native_caps,
         caps_flags,
         keyboard_remote,
     );
+    // Mos 式平滑滚动：物理鼠标的离散滚轮在本机被接管，原始事件吞掉，由
+    // smooth_scroll 的投递线程按帧重投（帧带 TAG，本 tap 经 marked_own_event 认回放行）。
+    // 远程模式下不接管：那颗滚轮要去远端，本机平滑只会把行程扣下来。
+    if !swallow && !remote && super::smooth_scroll::wants(ty, ev) && super::smooth_scroll::take(ev) {
+        swallow = true;
+    }
     if left_button {
         tracing::debug!(
             ?ty,

@@ -33,6 +33,7 @@ mod physical_buttons;
 mod physical_motion;
 mod resume_hotkey;
 mod session;
+pub(crate) mod smooth_scroll;
 pub(crate) use session::authoritative as session_locked_authoritative;
 mod sysevent;
 mod system;

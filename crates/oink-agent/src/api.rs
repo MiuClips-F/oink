@@ -1060,6 +1060,13 @@ pub struct InputSettings {
     /// Physical source preference, persisted only by this device.
     #[serde(default = "default_true")]
     pub forward_wheel_by_lines: bool,
+    /// macOS receiver-local mouse wheel smoothing. Persisted only by this
+    /// device and never replicated, since it shapes this machine's own input.
+    #[serde(default = "default_true")]
+    pub smooth_scroll: bool,
+    /// Speed multiplier for `smooth_scroll` (0.25–4.0).
+    #[serde(default = "default_one")]
+    pub smooth_scroll_speed: f64,
     /// Unlock other devices when this one is unlocked by its user. Local
     /// preference, never replicated to peers; default off.
     #[serde(default)]
@@ -1106,6 +1113,10 @@ fn default_return_pointer_on_display_sleep() -> bool {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_one() -> f64 {
+    1.0
 }
 
 // ───────────────── 剪贴板设置（net：剪贴板同步；core 保存） ─────────────────
@@ -3200,6 +3211,8 @@ fn test_input_settings() -> InputSettings {
         take_foreground_on_leave: false,
         quicker_compat: false,
         forward_wheel_by_lines: true,
+        smooth_scroll: true,
+        smooth_scroll_speed: 1.,
         sync_unlock_others: false,
         emergency_hold_ms: 5000,
         device_gain: 1.,
