@@ -171,6 +171,8 @@ export const SECTIONS: SectionMeta[] = [
                     return tr('在使用本机鼠标时，反转滚轮滚动方向');
                 }, get keywords() { return tr('滚动 方向 自然滚动'); } },
             { id: 'forwardWheelByLines', get label() { return tr('按行转发滚轮事件'); }, get desc() { return tr('开启时，被控机一次滚动的行数与本机一致；关闭时，受被控机自身滚动设置影响。如部分应用滚动出现异常，请关闭此开关。'); }, get keywords() { return tr('滚动 方向 自然滚动'); } },
+            { id: 'smoothScroll', get label() { return tr('平滑滚动'); }, get desc() { return tr('接管本机鼠标的滚轮，按帧重投，一格一跳变成连续滑动；触控板与远程滚动不受影响。与 Mos 等同类工具同时开启会重复平滑。'); }, get keywords() { return tr('滚动 平滑 顺滑 鼠标 滚轮 Mos inertial smooth'); }, only: 'mac' },
+            { id: 'smoothScrollSpeed', parent: 'smoothScroll', get label() { return tr('平滑速度'); }, get desc() { return tr('越大越跟手、滑行距离越短；越小越绵长。'); }, get keywords() { return tr('滚动 平滑 速度 跟手'); }, only: 'mac' },
             { id: 'touchpadInject', get label() {
                     return tr('注入原生触摸板事件');
                 }, get desc() {

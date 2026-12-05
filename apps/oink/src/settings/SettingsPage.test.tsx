@@ -508,3 +508,20 @@ it('keeps a real failure in red over a sync skip', async () => {
   await waitFor(() => expect(row.querySelector('.ok-row__desc')?.textContent).toBe('上次解锁失败：密码错误，请修改密码'));
   expect(row.querySelector('.setp__unlock-failed')).not.toBeNull();
 });
+
+it('renders smooth scrolling with its speed directly below, macOS only', () => {
+  setLanguage('zh-Hans');
+  const { container: mac } = render(view('mac'));
+  const input = mac.querySelector<HTMLElement>('[data-section="input"]')!;
+  const ids = Array.from(input.querySelectorAll<HTMLElement>('[data-item]'), n => n.dataset.item);
+  expect(ids[ids.indexOf('forwardWheelByLines') + 1]).toBe('smoothScroll');
+  expect(ids[ids.indexOf('smoothScroll') + 1]).toBe('smoothScrollSpeed');
+  const row = input.querySelector<HTMLElement>('[data-item="smoothScroll"]')!;
+  const toggle = within(row).getByRole('switch', { name: '平滑滚动' }) as HTMLInputElement;
+  expect(toggle.checked).toBe(true);
+  expect(row.querySelector('.ok-row__desc')?.textContent).toContain('触控板与远程滚动不受影响');
+
+  const { container: win } = render(view('win'));
+  expect(win.querySelector('[data-item="smoothScroll"]')).toBeNull();
+  expect(win.querySelector('[data-item="smoothScrollSpeed"]')).toBeNull();
+});

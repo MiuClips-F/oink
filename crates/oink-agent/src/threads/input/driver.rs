@@ -212,6 +212,7 @@ impl Driver {
         router.set_settings((*settings).clone());
         let native = inject.backend();
         native.set_quicker_compat(settings.quicker_compat);
+        oink_input::configure_smooth_scroll(settings.smooth_scroll, settings.smooth_scroll_speed);
         let modifier_backend = native.clone();
         router.set_modifier_release_probe(Arc::new(move |mask| modifier_backend.reconcile_passed_modifiers(mask)));
         router.set_local_feel(native.feel_profile());
@@ -340,6 +341,14 @@ impl Driver {
                     // An atomic at the injection boundary. A press and its release may
                     // differ in tagging across a toggle without leaving a hold.
                     self.inject.backend().set_quicker_compat(settings.quicker_compat);
+                }
+                if settings.smooth_scroll != self.settings.smooth_scroll
+                    || settings.smooth_scroll_speed != self.settings.smooth_scroll_speed
+                {
+                    // Same shape as quicker_compat: two atomics the tap reads per
+                    // wheel notch, so a settings edit lands on the next notch
+                    // without recreating the tap.
+                    oink_input::configure_smooth_scroll(settings.smooth_scroll, settings.smooth_scroll_speed);
                 }
                 if settings.cursor_trail_duration_ms != self.settings.cursor_trail_duration_ms {
                     self.trail.duration(settings.cursor_trail_duration_ms);
