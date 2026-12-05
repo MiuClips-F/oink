@@ -234,3 +234,17 @@ pub enum GameMode {
     On,
     Off,
 }
+
+/// Why this device's own game-mode state last changed. Entry banners are only
+/// raised for `Manual`: platform detection can satisfy its cursor-hiding rule
+/// from an application's own cursor image, so a detected edge is not evidence
+/// that the person switched anything.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GameOrigin {
+    /// Platform detection, focus handover, pause recovery or stream restart.
+    #[default]
+    Detected,
+    /// A person switched the mode: hotkey, device menu, banner undo or a
+    /// preference edit.
+    Manual,
+}

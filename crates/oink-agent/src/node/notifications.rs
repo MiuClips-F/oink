@@ -679,7 +679,15 @@ impl Node {
     }
     pub(super) fn notification_status(&self, event: &StatusEvent) {
         let (kind, on) = match event {
-            StatusEvent::LocalGameMode(active) => (1, *active),
+            StatusEvent::LocalGameMode { active, origin } => {
+                // Banners answer what a person did. The platform detector can take
+                // an application's own invisible cursor image for a captured pointer
+                // and hand the evidence back moments later, which is not a switch.
+                if *origin == GameOrigin::Detected {
+                    return;
+                }
+                (1, *active)
+            }
             StatusEvent::LocalPointerLock(locked) => (3, *locked),
             StatusEvent::KeyboardDisabled(disabled) => (4, *disabled),
             StatusEvent::MouseDisabled(disabled) => (5, *disabled),
@@ -696,9 +704,11 @@ impl Node {
                 5 => &mut state.mouse,
                 _ => &mut state.keyboard,
             };
-            // LocalGameMode is already an authoritative, deduplicated owner
-            // transition. Its first event can be an exit from startup On, even
-            // though this notification observer never saw an entry event.
+            // A manual LocalGameMode already reached here as an authoritative
+            // owner transition. Its first event can be an exit from startup On,
+            // even though this observer never saw the matching entry, and a
+            // detected edge never updates this slot, so the game kind is exempt
+            // from the same-state test instead of losing that exit.
             if *current == on && kind != 1 {
                 return;
             }
@@ -1081,7 +1091,10 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let node = Node::prepare(options(home.path())).unwrap();
         for event in [
-            StatusEvent::LocalGameMode(true),
+            StatusEvent::LocalGameMode {
+                active: true,
+                origin: oink_routing::GameOrigin::Manual,
+            },
             StatusEvent::LocalPointerLock(true),
             StatusEvent::KeyboardDisabled(true),
             StatusEvent::MouseDisabled(true),
@@ -1091,7 +1104,10 @@ mod tests {
         assert_eq!(lock(&node.inner.notifications).origins.len(), 4);
         node.notify(request()).unwrap();
         node.notify(request()).unwrap();
-        node.notification_status(&StatusEvent::LocalGameMode(false));
+        node.notification_status(&StatusEvent::LocalGameMode {
+            active: false,
+            origin: oink_routing::GameOrigin::Manual,
+        });
         node.notification_status(&StatusEvent::LocalPointerLock(false));
         assert_eq!(lock(&node.inner.notifications).origins.len(), 6);
         node.notification_status(&StatusEvent::KeyboardDisabled(false));
@@ -1106,7 +1122,10 @@ mod tests {
             let node = Node::prepare(options(home.path())).unwrap();
             let event = |on| {
                 if game {
-                    StatusEvent::LocalGameMode(on)
+                    StatusEvent::LocalGameMode {
+                        active: on,
+                        origin: oink_routing::GameOrigin::Manual,
+                    }
                 } else {
                     StatusEvent::LocalPointerLock(on)
                 }
@@ -1132,62 +1151,101 @@ mod tests {
     #[tokio::test]
     async fn game_banners_ignore_pointer_departure_and_return() {
         use oink_routing::{GameMode, Packet, control::ControlMsg};
-        for auto in [false, true] {
-            let home = tempfile::tempdir().unwrap();
-            let node = Node::prepare(options(home.path())).unwrap();
-            let (mut router, peer) = game_notice_router(&node);
+        let home = tempfile::tempdir().unwrap();
+        let node = Node::prepare(options(home.path())).unwrap();
+        let (mut router, peer) = game_notice_router(&node);
+        game_notice_outputs(&node, &mut router);
+        router.set_game_mode(GameMode::On);
+        game_notice_outputs(&node, &mut router);
+        let entry = lock(&node.inner.notifications).game_id.unwrap();
+        let count = lock(&node.inner.notifications).next;
+        game_notice_focus_away(&mut router, peer);
+        game_notice_outputs(&node, &mut router);
+        {
+            let state = lock(&node.inner.notifications);
+            assert_eq!(state.next, count, "pointer departure must not raise a game-exit banner");
+            assert_eq!(state.game_id, Some(entry));
+        }
+        // The other holder's real game transitions are not ours either.
+        for active in [true, false] {
+            router.input_message(
+                peer,
+                Packet::Control(ControlMsg::GameMode {
+                    epoch: router.focus().epoch,
+                    generation: 1,
+                    mode: GameMode::On,
+                    detected: false,
+                    active,
+                    cursor_hiding_cause_available: None,
+                }),
+                2,
+            );
             game_notice_outputs(&node, &mut router);
-            if auto {
-                router.set_pointer_captured(true);
-            } else {
-                router.set_game_mode(GameMode::On);
-            }
-            game_notice_outputs(&node, &mut router);
-            let entry = lock(&node.inner.notifications).game_id.unwrap();
-            let count = lock(&node.inner.notifications).next;
-            game_notice_focus_away(&mut router, peer);
-            game_notice_outputs(&node, &mut router);
-            {
-                let state = lock(&node.inner.notifications);
-                assert_eq!(state.next, count, "pointer departure must not raise a game-exit banner");
-                assert_eq!(state.game_id, Some(entry));
-            }
-            // The other holder's real game transitions are not ours either.
-            for active in [true, false] {
-                router.input_message(
-                    peer,
-                    Packet::Control(ControlMsg::GameMode {
-                        epoch: router.focus().epoch,
-                        generation: 1,
-                        mode: GameMode::On,
-                        detected: false,
-                        active,
-                        cursor_hiding_cause_available: None,
-                    }),
-                    2,
-                );
-                game_notice_outputs(&node, &mut router);
-                assert_eq!(lock(&node.inner.notifications).next, count);
-            }
-            router.return_pointer_home();
-            assert_eq!(router.focus().holder, node.id());
-            assert!(router.game_mode().active);
+            assert_eq!(lock(&node.inner.notifications).next, count);
+        }
+        router.return_pointer_home();
+        assert_eq!(router.focus().holder, node.id());
+        assert!(router.game_mode().active);
+        game_notice_outputs(&node, &mut router);
+        assert_eq!(
+            lock(&node.inner.notifications).next,
+            count,
+            "pointer return must not raise a game-entry banner"
+        );
+        router.toggle_game_mode();
+        game_notice_outputs(&node, &mut router);
+        let state = lock(&node.inner.notifications);
+        assert_eq!(state.next, count + 1, "actual game exit still raises one banner");
+        assert!(state.game_id.is_none());
+        assert_eq!(state.pending.values().next().unwrap().level, NotificationLevel::Info);
+    }
+
+    #[tokio::test]
+    async fn detected_game_edges_never_raise_banners() {
+        use oink_routing::GameMode;
+        let home = tempfile::tempdir().unwrap();
+        let node = Node::prepare(options(home.path())).unwrap();
+        let (mut router, _peer) = game_notice_router(&node);
+        let mut settings = router.config().settings.clone();
+        // Auto is the only mode that consults the platform detector, and it is the
+        // mode an application's own invisible cursor image can satisfy by accident.
+        settings.game_mode_preference = GameMode::Auto;
+        router.set_settings(settings);
+        game_notice_outputs(&node, &mut router);
+        let count = lock(&node.inner.notifications).next;
+        for detected in [true, false, true, false, true] {
+            router.set_pointer_captured(detected);
             game_notice_outputs(&node, &mut router);
             assert_eq!(
                 lock(&node.inner.notifications).next,
                 count,
-                "pointer return must not raise a game-entry banner"
+                "a platform edge is not a person switching the mode"
             );
-            if auto {
-                router.set_pointer_captured(false);
-            } else {
-                router.toggle_game_mode();
-            }
+            assert!(lock(&node.inner.notifications).game_id.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn pausing_and_resuming_never_raise_game_banners() {
+        use oink_routing::GameMode;
+        let home = tempfile::tempdir().unwrap();
+        let node = Node::prepare(options(home.path())).unwrap();
+        let (mut router, _peer) = game_notice_router(&node);
+        let mut settings = router.config().settings.clone();
+        settings.game_mode_preference = GameMode::On;
+        router.set_settings(settings);
+        game_notice_outputs(&node, &mut router);
+        let count = lock(&node.inner.notifications).next;
+        assert_eq!(count, 1, "the preference edit itself is a manual entry");
+        for paused in [true, false, true, false] {
+            // Pausing drops the mode and resuming restores it; neither is a switch.
+            router.set_paused(paused);
             game_notice_outputs(&node, &mut router);
-            let state = lock(&node.inner.notifications);
-            assert_eq!(state.next, count + 1, "actual game exit still raises one banner");
-            assert!(state.game_id.is_none());
-            assert_eq!(state.pending.values().next().unwrap().level, NotificationLevel::Info);
+            assert_eq!(
+                lock(&node.inner.notifications).next,
+                count,
+                "pause round trip must not raise a game banner"
+            );
         }
     }
 
@@ -2170,14 +2228,20 @@ mod owner_tests {
         let release = *lock(&owner.inner.notifications).pending.keys().next().unwrap();
         assert!(lock(&owner.inner.notifications).pending[&release].action.is_none());
         owner.dismiss_notification(release);
-        owner.notification_status(&StatusEvent::LocalGameMode(true));
+        owner.notification_status(&StatusEvent::LocalGameMode {
+            active: true,
+            origin: oink_routing::GameOrigin::Manual,
+        });
         let id = lock(&owner.inner.notifications).game_id.unwrap();
         assert_only_owner(&requester, &owner, id, Undo::GameOff);
         assert_eq!(
             lock(&owner.inner.notifications).pending[&id].level,
             NotificationLevel::Info
         );
-        owner.notification_status(&StatusEvent::LocalGameMode(false));
+        owner.notification_status(&StatusEvent::LocalGameMode {
+            active: false,
+            origin: oink_routing::GameOrigin::Manual,
+        });
         {
             let state = lock(&owner.inner.notifications);
             assert_eq!(state.pending.len(), 1, "game exit replaces the entry notice");
