@@ -60,7 +60,7 @@ mod source_foreground;
 #[cfg(test)]
 mod windows_lock_tests;
 use game::GameState;
-pub use game::{GameMode, GameModeStatus};
+pub use game::{GameMode, GameModeStatus, GameOrigin};
 pub use game_capture::PointerCaptureObservation;
 pub use local_modes::{SourceDecision, SourceDestination, SourceInput};
 mod button_diagnostics;
@@ -292,8 +292,12 @@ pub enum StatusEvent {
     ScreenLocalInput(bool),
     GameMode(GameModeStatus),
     /// Ordered transition of this device's own game mode, independent of group
-    /// pointer focus. Used for owner-local entry/exit notifications.
-    LocalGameMode(bool),
+    /// pointer focus. Used for owner-local entry/exit notifications, which are
+    /// raised only for `GameOrigin::Manual`.
+    LocalGameMode {
+        active: bool,
+        origin: crate::control::GameOrigin,
+    },
     /// Ordered change to this device's retained lock policy, independent of focus visits.
     LocalPointerLock(bool),
     /// Ordered local observation; snapshots can coalesce rapid lock transitions.
@@ -797,7 +801,8 @@ impl Router {
         self.cfg.settings = settings;
         self.publish_lock_escape();
         if preference_changed {
-            self.apply_game_preference();
+            // The person edited the preference itself.
+            self.apply_game_preference(GameOrigin::Manual);
         }
         if self.dnd_enabled() != dnd_was {
             if !self.dnd_enabled() {
@@ -1116,7 +1121,9 @@ impl Router {
         self.last_user_activity = None;
         self.reset_game_focus();
         if !paused && self.holder == self.me() {
-            self.apply_game_preference();
+            // Resuming restores the mode that was already in force, and the
+            // pause itself already reported the matching exit.
+            self.apply_game_preference(GameOrigin::Detected);
         }
         if paused {
             self.cancel_source_contacts();

@@ -22,7 +22,7 @@ use oink_display::{DisplayBackend, layout::Layout};
 use oink_foundation::{DeviceId, display::DisplayInfo, snapshot::Snapshot};
 use oink_input::{InputBackend, InputPermissions, PermissionState};
 use oink_network::NetworkConfig;
-use oink_routing::StatusEvent;
+use oink_routing::{GameOrigin, StatusEvent};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};

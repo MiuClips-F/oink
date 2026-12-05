@@ -499,7 +499,7 @@ impl Node {
     fn routing_status(&self, status: StatusEvent) {
         self.notification_status(&status);
         match status {
-            StatusEvent::FocusLock { .. } | StatusEvent::LocalGameMode(_) | StatusEvent::LocalPointerLock(_) => {}
+            StatusEvent::FocusLock { .. } | StatusEvent::LocalGameMode { .. } | StatusEvent::LocalPointerLock(_) => {}
             StatusEvent::TouchpadContacts {
                 mode,
                 frames,
