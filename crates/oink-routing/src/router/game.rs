@@ -1,7 +1,7 @@
 //! Device-owned game mode with focus-scoped relative input. Only a held escape
 //! key plus fresh native edge evidence invokes normal crossing geometry.
 use super::*;
-pub use crate::control::GameMode;
+pub use crate::control::{GameMode, GameOrigin};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -99,16 +99,18 @@ impl Router {
             self.game.owner.remote_capture.reset("manual_mode");
             self.game.detected = self.game.owner.passive_detected;
         }
-        self.refresh_game();
+        self.refresh_game(GameOrigin::Manual);
     }
 
-    pub(super) fn apply_game_preference(&mut self) {
+    /// `origin` is the reason the preference is being applied again: an edit is
+    /// `Manual`, resuming after a pause merely restores what was already chosen.
+    pub(super) fn apply_game_preference(&mut self, origin: GameOrigin) {
         self.game.owner.mode = self.cfg.settings.game_mode_preference;
         self.game.owner.remote_capture.reset("owner_preference");
         if self.holder == self.me() {
-            self.refresh_game();
+            self.refresh_game(origin);
         } else {
-            self.refresh_owner_game();
+            self.refresh_owner_game(origin);
         }
     }
 
@@ -128,7 +130,7 @@ impl Router {
             let detected = detected || self.game.owner.remote_capture.detected;
             if self.game.detected != detected {
                 self.game.detected = detected;
-                self.refresh_game();
+                self.refresh_game(GameOrigin::Detected);
             }
         }
     }
@@ -166,7 +168,7 @@ impl Router {
         }
         self.set_pointer_captured(passive_detected);
         if availability_changed && previously_detected == self.game.detected {
-            self.refresh_game();
+            self.refresh_game(GameOrigin::Detected);
         }
     }
 
@@ -178,7 +180,7 @@ impl Router {
         }
     }
 
-    fn refresh_owner_game(&mut self) {
+    fn refresh_owner_game(&mut self, origin: GameOrigin) {
         let owner = &mut self.game.owner;
         let active = !self.paused
             && match owner.mode {
@@ -188,12 +190,13 @@ impl Router {
             };
         if owner.active != active {
             owner.active = active;
-            self.out.push(Output::Status(StatusEvent::LocalGameMode(active)));
+            self.out
+                .push(Output::Status(StatusEvent::LocalGameMode { active, origin }));
         }
     }
 
-    fn refresh_game(&mut self) {
-        self.refresh_owner_game();
+    fn refresh_game(&mut self, origin: GameOrigin) {
+        self.refresh_owner_game(origin);
         self.game.scope = Some((self.epoch, self.holder));
         self.game.mode = self.game.owner.mode;
         self.game.detected = self.game.owner.passive_detected || self.game.owner.remote_capture.detected;
@@ -261,10 +264,12 @@ impl Router {
                 tx: self.game.tx,
                 ..Default::default()
             };
+            // Focus handover re-derives state from whoever now holds the pointer;
+            // nobody edited this device's game mode.
             if self.holder == self.me() {
-                self.refresh_game();
+                self.refresh_game(GameOrigin::Detected);
             } else {
-                self.refresh_owner_game();
+                self.refresh_owner_game(GameOrigin::Detected);
                 self.emit_game_status();
             }
         }
@@ -275,7 +280,7 @@ impl Router {
             self.game.authority_generation += 1;
             self.game.generation = self.game.authority_generation;
             self.game.rx.clear();
-            self.refresh_game();
+            self.refresh_game(GameOrigin::Detected);
         }
     }
 
