@@ -775,6 +775,8 @@ pub(crate) fn input_settings(node: &Node) -> InputSettings {
         take_foreground_on_leave: s.routing.take_foreground_on_leave,
         quicker_compat: s.routing.quicker_compat,
         forward_wheel_by_lines: s.routing.forward_wheel_by_lines,
+        smooth_scroll: s.routing.smooth_scroll,
+        smooth_scroll_speed: s.routing.smooth_scroll_speed,
         sync_unlock_others: s.sync_unlock_others,
         emergency_hold_ms: s.emergency_hold_ms.get(),
         device_gain: s.screen_preferences.device_gain,
@@ -1407,6 +1409,9 @@ impl AgentApi for Node {
         if !(0.1..=5.0).contains(&s.device_gain) {
             return Err(invalid("Device gain must be within 0.1–5"));
         }
+        if !(0.25..=4.0).contains(&s.smooth_scroll_speed) {
+            return Err(invalid("Smooth scroll speed must be within 0.25–4"));
+        }
         if !oink_display::layout::valid_cursor_trail_duration_ms(s.cursor_trail_duration_ms) {
             return Err(invalid("Cursor trail duration must be within 100–60000 ms"));
         }
@@ -1448,6 +1453,8 @@ impl AgentApi for Node {
         for key in [
             "forward_injected_input",
             "forward_wheel_by_lines",
+            "smooth_scroll",
+            "smooth_scroll_speed",
             "take_foreground_on_leave",
             "quicker_compat",
         ] {
@@ -1481,6 +1488,8 @@ impl AgentApi for Node {
             routing.take_foreground_on_leave = s.take_foreground_on_leave;
             routing.quicker_compat = s.quicker_compat;
             routing.forward_wheel_by_lines = s.forward_wheel_by_lines;
+            routing.smooth_scroll = s.smooth_scroll;
+            routing.smooth_scroll_speed = s.smooth_scroll_speed;
             routing.remote_scroll_speed = s.scroll.speed;
             routing.fixed_reference_display = match s.pointer.reference {
                 PointerReference::Fixed { display } => Some(display),

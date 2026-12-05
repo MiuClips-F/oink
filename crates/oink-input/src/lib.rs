@@ -417,6 +417,17 @@ pub trait InputBackend: Send + Sync {
     fn permissions(&self) -> InputPermissions;
 }
 
+/// 本机鼠标滚轮平滑的运行时设置（设置 → 键鼠 → 平滑滚动）。
+///
+/// 只影响本机物理鼠标的离散滚轮；触控板与远端注入的滚动不经过这条路径。
+/// 非 macOS 平台是空实现，调用方无需判断平台。
+pub fn configure_smooth_scroll(enabled: bool, speed: f64) {
+    #[cfg(target_os = "macos")]
+    macos::smooth_scroll::configure(enabled, speed, None);
+    #[cfg(not(target_os = "macos"))]
+    let _ = (enabled, speed);
+}
+
 /// 在工作线程上运行 `f`，调用线程（应当是主线程）同时运行系统的主 run loop，直到 `f` 返回。
 ///
 /// macOS：「当前输入法」（Text Input Sources）在进程内有缓存，只有**主线程的 run loop 在跑**时才会随其他

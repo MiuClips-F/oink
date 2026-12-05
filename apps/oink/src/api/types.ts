@@ -200,6 +200,10 @@ export interface InputSettings {
   contacts_injection_available: boolean;
   mac_scroll_feel: boolean;
   forward_wheel_by_lines?: boolean;
+  /** macOS device-local: smooth this machine's own mouse wheel. */
+  smooth_scroll?: boolean;
+  /** Speed multiplier for smooth_scroll (0.25-4.0). */
+  smooth_scroll_speed?: number;
   /** Windows capture-local opt-in; false keeps other apps' injected input local. */
   forward_injected_input: boolean;
   take_foreground_on_leave: boolean;

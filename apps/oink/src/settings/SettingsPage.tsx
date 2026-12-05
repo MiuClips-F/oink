@@ -303,6 +303,7 @@ export function SettingsPage({ open, platform, api, capsIme, query, jump, onActi
             case 'escStop':
             case 'scrollInvert':
             case 'forwardWheelByLines':
+            case 'smoothScroll':
             case 'forwardInjectedInput':
             case 'takeForegroundOnLeave':
             case 'quickerCompat':
@@ -321,6 +322,15 @@ export function SettingsPage({ open, platform, api, capsIme, query, jump, onActi
                 node: <Switch aria-label={label} checked={prefs.touchpadInject} onChange={toggle('touchpadInject',label)} disabled={!contactsAvailable}/>,
             };
             case 'nativeMultifinger': return { node: <Switch aria-label={label} checked={prefs.nativeMultifinger} onChange={toggle('nativeMultifinger',label)} disabled={!contactsAvailable || !prefs.touchpadInject}/> };
+            case 'smoothScrollSpeed':
+                return { node: <Select size="sm" aria-label={label} value={prefs.smoothScrollSpeed} onChange={(v) => { set('smoothScrollSpeed', v as Prefs['smoothScrollSpeed']); onLog(tr('平滑滚动速度 → {0}x', v)); }} disabled={!prefs.smoothScroll} options={[
+                            { value: '0.5', label: tr('慢 0.5x') },
+                            { value: '0.75', label: '0.75x' },
+                            { value: '1', label: tr('标准 1x') },
+                            { value: '1.25', label: '1.25x' },
+                            { value: '1.5', label: '1.5x' },
+                            { value: '2', label: tr('快 2x') },
+                        ]}/> };
             case 'macScrollFeel': return { node: <Switch aria-label={label} checked={prefs.macScrollFeel} onChange={toggle('macScrollFeel',label)} disabled={!contactsAvailable || !prefs.touchpadInject}/> };
             case 'hideSponsor': return { node: <Switch aria-label={label} checked={api.presentation?.hide_sponsor ?? false} onChange={v => api.savePresentation({ hide_sponsor: v })}/> };
             case 'autoUnlock': return {

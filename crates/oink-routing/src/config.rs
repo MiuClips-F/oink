@@ -106,6 +106,13 @@ pub struct RoutingSettings {
     pub native_multifinger: bool,
     /// Windows capture-local preference: forward other apps' injected input by default.
     pub forward_injected_input: bool,
+    /// macOS receiver-local: smooth this machine's discrete mouse wheel. The
+    /// wheel is taken over locally and replayed in frames, so this is never
+    /// published to peers. Touchpad and remote streams are left untouched.
+    pub smooth_scroll: bool,
+    /// Speed multiplier for `smooth_scroll`; 1 is the frame budget the wheel
+    /// already produces, higher values feel snappier and spend fewer frames.
+    pub smooth_scroll_speed: f64,
     /// Windows source-local foreground capture; never published to peers.
     pub take_foreground_on_leave: bool,
     /// Windows device-local Quicker compatibility mode (default off): remote
@@ -159,6 +166,8 @@ impl Default for RoutingSettings {
             touchpad_injection: true,
             native_multifinger: true,
             forward_injected_input: true,
+            smooth_scroll: true,
+            smooth_scroll_speed: 1.0,
             take_foreground_on_leave: false,
             quicker_compat: false,
             game_mode_preference: crate::GameMode::Auto,

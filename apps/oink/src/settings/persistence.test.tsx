@@ -335,6 +335,36 @@ it.each(['macos','windows'])('defaults source wheel lines on and persists only i
   expect(reloaded.result.current.prefs.forwardWheelByLines).toBe(false);
 });
 
+it('drives the smooth scrolling pair as two local patches',async()=>{
+  mocks.input.mockImplementation(async patch=>{
+    mocks.state={...mocks.state,input:{...(mocks.state.input as object),...patch}};
+    mocks.listeners.forEach(listener=>listener());
+  });
+  const mounted=renderHook(usePreferences);
+  // 默认开、1x：和 Rust 侧 InputSettings 的 serde 默认值对齐。
+  expect(mounted.result.current.prefs.smoothScroll).toBe(true);
+  expect(mounted.result.current.prefs.smoothScrollSpeed).toBe('1');
+  expect(mounted.result.current.canEdit('smoothScroll')).toBe(true);
+  expect(mounted.result.current.canEdit('smoothScrollSpeed')).toBe(true);
+  mounted.unmount();
+  const editing=renderHook(usePreferences);
+  mocks.input.mockClear();
+  // 开关只写自己的键，不连带速度。
+  await act(async()=>editing.result.current.set('smoothScroll',false));
+  expect(mocks.input).toHaveBeenCalledExactlyOnceWith({smooth_scroll:false});
+  mocks.input.mockClear();
+  // 速度写成数字而不是下拉框里的字符串。
+  await act(async()=>editing.result.current.set('smoothScrollSpeed','1.5'));
+  expect(mocks.input).toHaveBeenCalledExactlyOnceWith({smooth_scroll_speed:1.5});
+  expect(mocks.transform).not.toHaveBeenCalled();
+  expect(localStorage.getItem('oink:prefs')).toBeNull();
+  editing.unmount();
+  // 后端回推的事件要能被读回界面上。
+  const reloaded=renderHook(usePreferences);
+  expect(reloaded.result.current.prefs.smoothScroll).toBe(false);
+  expect(reloaded.result.current.prefs.smoothScrollSpeed).toBe('1.5');
+});
+
 it('persists source encoding quality independently from the diagnostic chart', async()=>{
   const {result}=renderHook(usePreferences);
   expect(result.current.prefs.audioEncodingQuality).toBe('quality');
