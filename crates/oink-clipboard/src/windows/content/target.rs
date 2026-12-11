@@ -526,6 +526,7 @@ fn build_inner(mut spec: NativeSpec, clipboard: bool) -> Result<Target, Clipboar
     })
 }
 pub(crate) fn set_clipboard_guarded(
+    hwnd: windows::Win32::Foundation::HWND,
     mut spec: NativeSpec,
     guard: crate::content::ReaderGuard,
 ) -> Result<u64, ClipboardError> {
@@ -567,8 +568,17 @@ pub(crate) fn set_clipboard_guarded(
         cf_descriptor: formats.file_descriptor,
         cf_contents: formats.file_contents,
     };
+    let planned = crate::preserve::Planned {
+        files: spec.files.len(),
+    };
     let target = build(spec)?;
     guard().map_err(|_| ClipboardError::Busy)?;
+    // 本机还躺着用户自己那份更丰富的拷贝（BIFF 单元格、PowerPoint 幻灯片、
+    // N 个文件）时不要覆盖：OleSetClipboard 是整体替换，没有合并语义，覆盖就
+    // 把用户手上那份销毁了（oinkvm/oink#163、#172）。返回当前序号表示「没动」。
+    if let Some(preserved) = super::preserve::keep_local(hwnd, &planned) {
+        return Err(preserved);
+    }
     vfile::set_native(file_spec, with_files, target)
 }
 

@@ -23,6 +23,7 @@ use windows::{
 pub(crate) mod current;
 pub(super) mod diagnostics;
 mod medium;
+pub(crate) mod preserve;
 mod shortcut;
 pub(super) mod target;
 pub(super) mod virtual_files;

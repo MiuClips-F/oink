@@ -1067,6 +1067,11 @@ impl Task {
                     }
                 }
                 Err(_) if publication.provider_unavailable => {}
+                // 本机那份拷贝更富（BIFF 单元格、PowerPoint 幻灯片、更多文件），
+                // 故意没覆盖。这不是失败：剪贴板上就是用户要的那份。
+                Err(oink_clipboard::ClipboardError::Preserved(reason)) => {
+                    self.record(id.origin, &publication.inventory, ClipOutcome::Skipped { reason })
+                }
                 Err(error) => self.record(
                     id.origin,
                     &publication.inventory,

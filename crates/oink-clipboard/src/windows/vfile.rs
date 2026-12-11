@@ -98,7 +98,15 @@ struct Current {
 const RETRY_MS: [u64; 8] = [5, 10, 20, 30, 40, 50, 60, 80];
 
 /// 在剪贴板线程（STA）上执行：放上数据对象，返回写入后的变化计数。
-pub(crate) fn set_clipboard(spec: Spec) -> Result<u64, ClipboardError> {
+pub(crate) fn set_clipboard(hwnd: windows::Win32::Foundation::HWND, spec: Spec) -> Result<u64, ClipboardError> {
+    // 虚拟文件列表（FileDrop）是 #172 / #163 的现场：一份 3 文件的拷贝会在这里
+    // 变成 1 个缓存文件，一张幻灯片会变成一张 PNG。本机那份还没被粘走时不要覆盖。
+    let planned = crate::preserve::Planned {
+        files: spec.descriptors.index.len(),
+    };
+    if let Some(preserved) = super::content::preserve::keep_local(hwnd, &planned) {
+        return Err(preserved);
+    }
     let fixed = spec.fixed.clone();
     let (data, shared) = build(spec, true);
     publish(data, shared, fixed, None)

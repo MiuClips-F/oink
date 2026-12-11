@@ -405,15 +405,18 @@ fn sequence_query_does_not_wait_for_the_publication_sta(reader: &WinClipboard, w
     }
     let publish = |worker: &worker::Worker| {
         worker
-            .run(|_| {
-                vfile::set_clipboard(vfile::Spec {
-                    cloud: None,
-                    descriptors: files::descriptors(&[]),
-                    fixed: vec![(13, vec![88, 0, 0, 0])],
-                    contents: Arc::new(NoFiles),
-                    cf_descriptor: formats().file_descriptor,
-                    cf_contents: formats().file_contents,
-                })
+            .run(|hwnd| {
+                vfile::set_clipboard(
+                    hwnd,
+                    vfile::Spec {
+                        cloud: None,
+                        descriptors: files::descriptors(&[]),
+                        fixed: vec![(13, vec![88, 0, 0, 0])],
+                        contents: Arc::new(NoFiles),
+                        cf_descriptor: formats().file_descriptor,
+                        cf_contents: formats().file_contents,
+                    },
+                )
                 .unwrap()
             })
             .unwrap()
@@ -607,7 +610,7 @@ fn virtual_clipboard_files_fulfil_once_on_content_demand(reader: &WinClipboard, 
     let reads = Arc::new(AtomicUsize::new(0));
     let content_reads = reads.clone();
     writer
-        .run(move |_| {
+        .run(move |hwnd| {
             let entries = vec![FileEntry {
                 path: "current.bin".into(),
                 size: 0,
@@ -615,14 +618,17 @@ fn virtual_clipboard_files_fulfil_once_on_content_demand(reader: &WinClipboard, 
                 modified_ms: None,
                 local_path: None,
             }];
-            vfile::set_clipboard(vfile::Spec {
-                cloud: None,
-                descriptors: files::descriptors(&entries),
-                fixed: Vec::new(),
-                contents: Arc::new(Files(content_reads)),
-                cf_descriptor: formats().file_descriptor,
-                cf_contents: formats().file_contents,
-            })
+            vfile::set_clipboard(
+                hwnd,
+                vfile::Spec {
+                    cloud: None,
+                    descriptors: files::descriptors(&entries),
+                    fixed: Vec::new(),
+                    contents: Arc::new(Files(content_reads)),
+                    cf_descriptor: formats().file_descriptor,
+                    cf_contents: formats().file_contents,
+                },
+            )
             .unwrap();
         })
         .unwrap();
@@ -786,6 +792,7 @@ fn native_provider_bumps_and_failures(reader: &WinClipboard, writer: &worker::Wo
                     observed_during_read,
                 });
                 content::target::set_clipboard_guarded(
+                    hwnd,
                     crate::NativeSpec {
                         inventory,
                         contents: source,
