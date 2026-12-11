@@ -122,7 +122,7 @@ impl ClipboardBackend for WinClipboard {
         guard: crate::content::ReaderGuard,
     ) -> Result<u64, ClipboardError> {
         self.worker
-            .run(move |_| content::target::set_clipboard_guarded(spec, guard))?
+            .run(move |hwnd| content::target::set_clipboard_guarded(hwnd, spec, guard))?
     }
 
     fn write(&self, items: &[ClipData], sensitivity: Sensitivity) -> Result<u64, ClipboardError> {
@@ -182,7 +182,7 @@ impl ClipboardBackend for WinClipboard {
             cf_descriptor: f.file_descriptor,
             cf_contents: f.file_contents,
         };
-        self.worker.run(move |_| vfile::set_clipboard(spec))?
+        self.worker.run(move |hwnd| vfile::set_clipboard(hwnd, spec))?
     }
 }
 
@@ -234,7 +234,7 @@ fn formats() -> &'static Formats {
 }
 
 /// `OpenClipboard` 被其他程序占用时的重试间隔（毫秒），合计约 300 ms。
-const OPEN_RETRY_MS: [u64; 10] = [5, 10, 15, 20, 25, 30, 40, 50, 50, 60];
+pub(crate) const OPEN_RETRY_MS: [u64; 10] = [5, 10, 15, 20, 25, 30, 40, 50, 50, 60];
 
 /// 打开的剪贴板；Drop 时关闭。
 struct OpenGuard;
