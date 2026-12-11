@@ -22,6 +22,7 @@ pub mod model;
 pub mod negotiation;
 pub mod paste_file;
 pub mod policy;
+pub mod preserve;
 pub mod received;
 pub mod timing;
 
@@ -141,6 +142,9 @@ pub enum ClipboardError {
     /// service is still available for the next local copy or remote publication.
     #[error("clipboard content unavailable: {0:?}")]
     ContentUnavailable(model::Unavailable),
+    /// 本机剪贴板上的拷贝比这份 offer 更富（承运格式、更多文件），故意不覆盖。
+    #[error("{0}")]
+    Preserved(String),
     #[error("文件扩展不可用，可在预取限额内下载后粘贴")]
     FileProviderUnavailable,
     #[error("文件扩展：{0}")]
