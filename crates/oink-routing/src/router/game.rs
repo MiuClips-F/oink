@@ -74,7 +74,7 @@ impl Router {
     /// settings refreshes and focus handoffs must leave shortcut overrides intact.
     pub fn restore_game_preference(&mut self) {
         if self.owner_game_mode() != self.cfg.settings.game_mode_preference {
-            self.apply_game_preference();
+            self.apply_game_preference(GameOrigin::Manual);
         }
     }
 

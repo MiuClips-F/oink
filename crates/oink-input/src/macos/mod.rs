@@ -34,9 +34,10 @@ mod physical_motion;
 mod resume_hotkey;
 mod session;
 pub(crate) mod smooth_scroll;
-pub(crate) use session::authoritative as session_locked_authoritative;
+pub(crate) use session::{authoritative as session_locked_authoritative, lid_closed};
 mod sysevent;
 mod system;
+pub use system::mac_natural_scroll;
 mod tap;
 
 use std::sync::Mutex;
