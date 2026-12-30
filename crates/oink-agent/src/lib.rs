@@ -65,6 +65,8 @@ pub mod update;
 
 pub mod native_controls;
 #[cfg(target_os = "macos")]
+pub mod status_icon;
+#[cfg(target_os = "macos")]
 pub mod status_trio;
 pub mod tray;
 

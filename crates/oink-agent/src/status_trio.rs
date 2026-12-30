@@ -167,7 +167,7 @@ fn battery() -> (Option<u8>, Option<bool>, Option<String>, Option<String>) {
     let value = line
         .split('%')
         .next()
-        .and_then(|part| part.rsplit_once(' ').map(|(_, value)| value))
+        .and_then(|part| part.split_whitespace().last())
         .and_then(|value| value.parse::<f64>().ok())
         .and_then(percent);
     let lower = line.to_ascii_lowercase();
@@ -1036,29 +1036,27 @@ fn brightness(value: Option<f64>) -> String {
     value.map_or_else(|| "—".to_owned(), |value| format!("{:.0}%", value * 100.0))
 }
 
-/// Compact live summary shown directly in the menu bar, like Status Trio's
-/// double-line presets. Keep it short so it never crowds the clock.
-pub fn menu_bar_title() -> String {
+/// Live values for Status Trio's composite main icon: battery ring, centre
+/// network glyph and four bottom volume dots.
+pub fn menu_bar_icon_state() -> crate::status_icon::StatusIconState {
     let snapshot = cached_snapshot();
-    let mut parts = Vec::new();
-    if let Some(cpu) = snapshot.cpu_percent {
-        let mut part = format!("CPU {cpu}%");
-        if let Some(temp) = snapshot.cpu_temperature_c {
-            part.push_str(&format!(" {temp:.0}°"));
-        }
-        parts.push(part);
+    let plugged = snapshot.battery_charging.unwrap_or(false)
+        || snapshot
+            .battery_power_source
+            .as_deref()
+            .is_some_and(|source| source.to_ascii_lowercase().contains("ac"));
+    let network_connected = snapshot.network_service.is_some() || snapshot.wifi_associated == Some(true);
+    let network_is_wifi = snapshot.wifi_associated == Some(true)
+        && snapshot.network_interface.is_some()
+        && snapshot.network_interface == snapshot.wifi_interface;
+    crate::status_icon::StatusIconState {
+        battery_percent: snapshot.battery_percent.map(f32::from),
+        battery_plugged: plugged,
+        network_connected,
+        network_is_wifi,
+        volume_percent: snapshot.audio_output_volume.map(f32::from),
+        muted: snapshot.audio_muted.unwrap_or(false),
     }
-    if let Some(gpu) = snapshot.gpu_usage_percent {
-        let mut part = format!("GPU {gpu:.0}%");
-        if let Some(temp) = snapshot.gpu_temperature_c {
-            part.push_str(&format!(" {temp:.0}°"));
-        }
-        parts.push(part);
-    }
-    if let Some(ram) = snapshot.ram_percent {
-        parts.push(format!("RAM {ram}%"));
-    }
-    parts.join(" · ")
 }
 
 pub fn append_menu(model: &mut Model, language: UiLanguage) {

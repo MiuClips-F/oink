@@ -12,7 +12,6 @@ use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_cl
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSBitmapImageRep, NSCellImagePosition,
     NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSImage, NSStatusBar, NSStatusItem,
-    NSVariableStatusItemLength,
 };
 use objc2_foundation::{NSData, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSSize, NSString};
 
@@ -32,17 +31,31 @@ fn status_icon(look: crate::tray::TrayLook) -> Retained<NSImage> {
     image
 }
 
+fn status_trio_status_icon(state: &crate::status_icon::StatusIconState, dark: bool) -> Retained<NSImage> {
+    let logical_size = NSSize::new(24.0, 24.0);
+    let image = NSImage::initWithSize(NSImage::alloc(), logical_size);
+    for pixels in [24, 48, 72] {
+        let png = crate::status_icon::render_png(pixels, state, dark);
+        let data = NSData::with_bytes(&png);
+        let rep = NSBitmapImageRep::initWithData(NSBitmapImageRep::alloc(), &data).expect("rendered status icon PNG");
+        rep.setSize(logical_size);
+        image.addRepresentation(&rep);
+    }
+    image.setTemplate(false);
+    image.setAccessibilityDescription(Some(&NSString::from_str(&state.accessibility_description())));
+    image
+}
+
 pub(super) fn update_status_icon(view: &crate::device_cards::DeviceCardsView) {
     let view = view.clone();
     on_main(move || {
         MENU.with(|slot| {
-            if let Some(menu) = slot.borrow_mut().as_mut()
-                && menu.presentation.update(&view)
-                && let Some(button) = menu
-                    .status_item
-                    .button(MainThreadMarker::new().expect("AppKit main thread"))
-            {
-                button.setImage(Some(&status_icon(menu.presentation.look)));
+            if let Some(menu) = slot.borrow_mut().as_mut() {
+                // Keep tracking device-card state for Oink's own features, but
+                // the single menu bar item now keeps Status Trio's composite
+                // battery/network/volume icon instead of being overwritten by
+                // the legacy Oink logo on every card update.
+                let _ = menu.presentation.update(&view);
             }
         })
     });
@@ -285,9 +298,15 @@ impl Delegate {
     }
     fn menu(&self) {
         let mtm = MainThreadMarker::new().expect("AppKit main thread");
-        let status_item = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
+        // Status Trio's main menu bar item is 42 pt wide on this system;
+        // NSStatusBar adds two points of padding around the requested length.
+        let status_item = NSStatusBar::systemStatusBar().statusItemWithLength(40.0);
         if let Some(button) = status_item.button(mtm) {
-            button.setImage(Some(&status_icon(crate::tray::TrayLook::default())));
+            let initial = status_trio_status_icon(
+                &crate::status_icon::StatusIconState::default(),
+                crate::appearance::system_dark(mtm),
+            );
+            button.setImage(Some(&initial));
             button.setImagePosition(NSCellImagePosition::ImageLeft);
             button.sendActionOn(NSEventMask::LeftMouseUp | NSEventMask::RightMouseUp);
             // Keep actions on the button instead of assigning status_item.menu:
@@ -305,27 +324,28 @@ impl Delegate {
                 presentation: crate::tray::TrayPresentation::default(),
             })
         });
-        // Status Trio shows its live readings directly in the menu bar. Keep
-        // the same behavior while still using Oink's single status item.
+        // Match Status Trio's composite live icon: battery ring, centre
+        // network glyph and four volume dots, refreshed in the background.
         std::thread::spawn(|| {
             loop {
-                let title = crate::status_trio::menu_bar_title();
-                let wait = if title.is_empty() {
+                let state = crate::status_trio::menu_bar_icon_state();
+                let wait = if state.battery_percent.is_none() && state.volume_percent.is_none() {
                     Duration::from_millis(800)
                 } else {
                     on_main(move || {
+                        let mtm = MainThreadMarker::new().expect("AppKit main thread");
+                        let image = status_trio_status_icon(&state, crate::appearance::system_dark(mtm));
                         MENU.with(|slot| {
                             if let Some(menu) = slot.borrow().as_ref()
-                                && let Some(button) = menu
-                                    .status_item
-                                    .button(MainThreadMarker::new().expect("AppKit main thread"))
+                                && let Some(button) = menu.status_item.button(mtm)
                             {
-                                button.setTitle(&NSString::from_str(&title));
+                                button.setTitle(&NSString::from_str(""));
+                                button.setImage(Some(&image));
                                 button.setImagePosition(NSCellImagePosition::ImageLeft);
                             }
                         });
                     });
-                    Duration::from_secs(4)
+                    Duration::from_secs(2)
                 };
                 std::thread::sleep(wait);
             }
