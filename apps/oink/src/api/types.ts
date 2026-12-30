@@ -476,6 +476,7 @@ export type ApiEvent =
   | { type: "emergency_stop"; data: EmergencyStop }
 
   | { type: "show_window" }
+  | { type: "open_status" }
 
   | { type: "wallpapers" };
 

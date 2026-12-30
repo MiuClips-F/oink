@@ -1036,6 +1036,31 @@ fn brightness(value: Option<f64>) -> String {
     value.map_or_else(|| "—".to_owned(), |value| format!("{:.0}%", value * 100.0))
 }
 
+/// Compact live summary shown directly in the menu bar, like Status Trio's
+/// double-line presets. Keep it short so it never crowds the clock.
+pub fn menu_bar_title() -> String {
+    let snapshot = cached_snapshot();
+    let mut parts = Vec::new();
+    if let Some(cpu) = snapshot.cpu_percent {
+        let mut part = format!("CPU {cpu}%");
+        if let Some(temp) = snapshot.cpu_temperature_c {
+            part.push_str(&format!(" {temp:.0}°"));
+        }
+        parts.push(part);
+    }
+    if let Some(gpu) = snapshot.gpu_usage_percent {
+        let mut part = format!("GPU {gpu:.0}%");
+        if let Some(temp) = snapshot.gpu_temperature_c {
+            part.push_str(&format!(" {temp:.0}°"));
+        }
+        parts.push(part);
+    }
+    if let Some(ram) = snapshot.ram_percent {
+        parts.push(format!("RAM {ram}%"));
+    }
+    parts.join(" · ")
+}
+
 pub fn append_menu(model: &mut Model, language: UiLanguage) {
     let snapshot = cached_snapshot();
     let overview = vec![
@@ -1050,7 +1075,7 @@ pub fn append_menu(model: &mut Model, language: UiLanguage) {
                 })
             ),
             checked: None,
-            enabled: false,
+            enabled: true,
         },
         Item {
             id: "status-gpu",
@@ -1068,7 +1093,7 @@ pub fn append_menu(model: &mut Model, language: UiLanguage) {
                     .map_or_else(String::new, |used| { format!(" · {}", bytes(Some(used))) })
             ),
             checked: None,
-            enabled: false,
+            enabled: true,
         },
         Item {
             id: "status-ram",
@@ -1082,7 +1107,7 @@ pub fn append_menu(model: &mut Model, language: UiLanguage) {
                 )
             ),
             checked: None,
-            enabled: false,
+            enabled: true,
         },
         Item {
             id: "status-swap",
@@ -1093,7 +1118,7 @@ pub fn append_menu(model: &mut Model, language: UiLanguage) {
                 bytes(snapshot.swap_total_bytes)
             ),
             checked: None,
-            enabled: false,
+            enabled: true,
         },
         Item {
             id: "status-disk",
@@ -1107,7 +1132,7 @@ pub fn append_menu(model: &mut Model, language: UiLanguage) {
                 rate(snapshot.disk_write_bytes_per_second)
             ),
             checked: None,
-            enabled: false,
+            enabled: true,
         },
         Item {
             id: "status-fan",
@@ -1127,7 +1152,7 @@ pub fn append_menu(model: &mut Model, language: UiLanguage) {
                 )
             },
             checked: None,
-            enabled: false,
+            enabled: true,
         },
         Item {
             id: "status-battery",
@@ -1153,7 +1178,7 @@ pub fn append_menu(model: &mut Model, language: UiLanguage) {
                     ))
             ),
             checked: None,
-            enabled: false,
+            enabled: true,
         },
         Item {
             id: "status-input-power",
@@ -1166,7 +1191,7 @@ pub fn append_menu(model: &mut Model, language: UiLanguage) {
                 })
             ),
             checked: None,
-            enabled: false,
+            enabled: true,
         },
         Item {
             id: "status-system-power",
@@ -1176,7 +1201,7 @@ pub fn append_menu(model: &mut Model, language: UiLanguage) {
                 watts(snapshot.system_power_watts)
             ),
             checked: None,
-            enabled: false,
+            enabled: true,
         },
         Item {
             id: "status-battery-power",
@@ -1186,7 +1211,7 @@ pub fn append_menu(model: &mut Model, language: UiLanguage) {
                 watts(snapshot.battery_power_watts)
             ),
             checked: None,
-            enabled: false,
+            enabled: true,
         },
     ];
     let connections = vec![
@@ -1213,7 +1238,7 @@ pub fn append_menu(model: &mut Model, language: UiLanguage) {
                 rate(snapshot.network_upload_rate)
             ),
             checked: None,
-            enabled: false,
+            enabled: true,
         },
         Item {
             id: "status-wifi",
@@ -1245,7 +1270,7 @@ pub fn append_menu(model: &mut Model, language: UiLanguage) {
                 }),
             ),
             checked: snapshot.wifi_power,
-            enabled: false,
+            enabled: true,
         },
         Item {
             id: "status-vpn",
@@ -1267,7 +1292,7 @@ pub fn append_menu(model: &mut Model, language: UiLanguage) {
                 })
             ),
             checked: snapshot.vpn_connected,
-            enabled: false,
+            enabled: true,
         },
         Item {
             id: "status-bluetooth",
@@ -1303,7 +1328,7 @@ pub fn append_menu(model: &mut Model, language: UiLanguage) {
                 }
             ),
             checked: None,
-            enabled: false,
+            enabled: true,
         },
     ];
     let environment = vec![
@@ -1321,7 +1346,7 @@ pub fn append_menu(model: &mut Model, language: UiLanguage) {
                 })
             ),
             checked: None,
-            enabled: false,
+            enabled: true,
         },
         Item {
             id: "status-audio-input",
@@ -1334,7 +1359,7 @@ pub fn append_menu(model: &mut Model, language: UiLanguage) {
                     .map_or_else(String::new, |volume| format!(" · {volume}%"))
             ),
             checked: None,
-            enabled: false,
+            enabled: true,
         },
         Item {
             id: "status-thermal",
@@ -1344,7 +1369,7 @@ pub fn append_menu(model: &mut Model, language: UiLanguage) {
                 snapshot.thermal.clone().unwrap_or_else(|| "—".to_owned())
             ),
             checked: None,
-            enabled: false,
+            enabled: true,
         },
         Item {
             id: "status-display",
@@ -1360,7 +1385,7 @@ pub fn append_menu(model: &mut Model, language: UiLanguage) {
                 }),
             ),
             checked: None,
-            enabled: false,
+            enabled: true,
         },
         Item {
             id: "status-screen",
@@ -1384,13 +1409,13 @@ pub fn append_menu(model: &mut Model, language: UiLanguage) {
                 }
             ),
             checked: snapshot.screen_keep_awake,
-            enabled: false,
+            enabled: true,
         },
         Item {
             id: "status-lid-sleep",
             label: format!("{}  {}", text(language, "lid_sleep"), text(language, "unavailable")),
             checked: None,
-            enabled: false,
+            enabled: true,
         },
         Item {
             id: "status-system-sleep",

@@ -101,7 +101,8 @@ fn shows_on_start(launch: Launch, login_marker: bool) -> bool {
 
 #[cfg(any(target_os = "macos", all(test, debug_assertions)))]
 fn opens_window(event: &ApiEvent) -> bool {
-    matches!(event, ApiEvent::ShowWindow) || matches!(event, ApiEvent::EmergencyStop(stop) if stop.local)
+    matches!(event, ApiEvent::ShowWindow | ApiEvent::OpenStatus)
+        || matches!(event, ApiEvent::EmergencyStop(stop) if stop.local)
 }
 
 /// Claim ownership before creating any backend. A duplicate only asks the existing
@@ -190,6 +191,12 @@ pub fn run_launch_smoke() -> u8 {
 /// Ask the existing UI to show main, launching its helper on demand on macOS.
 pub fn show_ui() -> std::io::Result<()> {
     node().map_err(std::io::Error::other)?.emit(ApiEvent::ShowWindow);
+    Ok(())
+}
+
+/// Show the main window and open its rich Status Trio / Dock panel.
+pub fn show_status() -> std::io::Result<()> {
+    node().map_err(std::io::Error::other)?.emit(ApiEvent::OpenStatus);
     Ok(())
 }
 

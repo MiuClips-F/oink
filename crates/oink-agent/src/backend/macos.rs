@@ -10,8 +10,9 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSBitmapImageRep, NSEvent, NSEventMask,
-    NSEventModifierFlags, NSEventType, NSImage, NSSquareStatusItemLength, NSStatusBar, NSStatusItem,
+    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSBitmapImageRep, NSCellImagePosition,
+    NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSImage, NSStatusBar, NSStatusItem,
+    NSVariableStatusItemLength,
 };
 use objc2_foundation::{NSData, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSSize, NSString};
 
@@ -218,8 +219,12 @@ define_class!(
                 let menu = crate::native_controls::macos::Menu::new(&model, |id| {
                     let id = id.to_owned();
                     std::thread::spawn(move || {
-                        if id == "status-open" {
-                            on_main(request_window);
+                        if id == "status-open" || id.starts_with("status-") {
+                            on_main(|| {
+                                if let Err(error) = super::show_status() {
+                                    tracing::warn!(%error, "Status Trio panel request failed");
+                                }
+                            });
                             return;
                         }
                         if let Some(result) = crate::status_trio::dispatch(&id) {
@@ -280,9 +285,10 @@ impl Delegate {
     }
     fn menu(&self) {
         let mtm = MainThreadMarker::new().expect("AppKit main thread");
-        let status_item = NSStatusBar::systemStatusBar().statusItemWithLength(NSSquareStatusItemLength);
+        let status_item = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
         if let Some(button) = status_item.button(mtm) {
             button.setImage(Some(&status_icon(crate::tray::TrayLook::default())));
+            button.setImagePosition(NSCellImagePosition::ImageLeft);
             button.sendActionOn(NSEventMask::LeftMouseUp | NSEventMask::RightMouseUp);
             // Keep actions on the button instead of assigning status_item.menu:
             // AppKit bypasses actions for an attached menu, including our
@@ -298,6 +304,31 @@ impl Delegate {
                 status_item,
                 presentation: crate::tray::TrayPresentation::default(),
             })
+        });
+        // Status Trio shows its live readings directly in the menu bar. Keep
+        // the same behavior while still using Oink's single status item.
+        std::thread::spawn(|| {
+            loop {
+                let title = crate::status_trio::menu_bar_title();
+                let wait = if title.is_empty() {
+                    Duration::from_millis(800)
+                } else {
+                    on_main(move || {
+                        MENU.with(|slot| {
+                            if let Some(menu) = slot.borrow().as_ref()
+                                && let Some(button) = menu
+                                    .status_item
+                                    .button(MainThreadMarker::new().expect("AppKit main thread"))
+                            {
+                                button.setTitle(&NSString::from_str(&title));
+                                button.setImagePosition(NSCellImagePosition::ImageLeft);
+                            }
+                        });
+                    });
+                    Duration::from_secs(4)
+                };
+                std::thread::sleep(wait);
+            }
         });
     }
 }

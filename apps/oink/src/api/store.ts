@@ -139,6 +139,7 @@ export function createAgentStore() {
       // Native shell owns activation intent; replaying this as shell.open would
       // turn a backend notification into a second user-activation request.
       case 'show_window': return;
+      case 'open_status': return;
       case 'wallpapers': return void query('wallpapers', async()=>Object.fromEntries((await api.wallpapers(false)).map(w=>[`${w.key.device}:${w.key.display}`,w.image])), true).catch(requestFailure);
       case 'report_status_changed':
         if(state.report && event.data.consent.generation < state.report.consent.generation)return;

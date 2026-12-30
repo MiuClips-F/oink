@@ -149,6 +149,14 @@ export function App() {
     useEffect(() => {
         if (view !== 'main' || remotePaused || navMode !== 'devices') setStatusOpen(false);
     }, [navMode, remotePaused, view]);
+    useEffect(() => {
+        if (view !== 'main' || !inTauri) return;
+        const openStatus = () => {
+            void shell.takeStatusOpen().then(pending => { if (pending) setStatusOpen(true); }).catch(() => {});
+        };
+        openStatus();
+        return agent.onEvent(event => { if (event.type === 'open_status') openStatus(); });
+    }, [view]);
     useLocalAddressRefresh(view === 'main' && navMode === 'add' && !remotePaused && !onboarding);
     useEffect(() => {
         if (view === 'main' && state.overview && onboard === null) setOnboard(state.overview.onboarding_done ? 'off' : 'on');

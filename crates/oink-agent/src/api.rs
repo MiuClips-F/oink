@@ -1838,6 +1838,8 @@ pub enum ApiEvent {
     EmergencyStop(EmergencyStop),
     /// The local open-window shortcut requests that the UI bring its main window forward.
     ShowWindow,
+    /// A native Status Trio row requests the rich system-status panel.
+    OpenStatus,
     /// Windows backend asks the tray/UI process to explicitly reopen both processes.
     ReopenOink,
     /// core：某块屏幕的壁纸缩略图变了（本机的或其他设备的）；界面重新调用 `wallpapers`。

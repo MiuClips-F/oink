@@ -10,6 +10,13 @@ use oink_agent::remote::RemoteApi;
 
 use crate::boot::BootInfo;
 
+static PENDING_STATUS_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[tauri::command]
+fn take_status_open() -> bool {
+    PENDING_STATUS_OPEN.swap(false, std::sync::atomic::Ordering::AcqRel)
+}
+
 pub(crate) const ERROR_REPORTER: &str = r#"window.addEventListener('error',e=>window.__TAURI_INTERNALS__?.invoke('frontend_error',{message:String(e.error||e.message)}));window.addEventListener('unhandledrejection',e=>window.__TAURI_INTERNALS__?.invoke('frontend_error',{message:String(e.reason)}));"#;
 
 #[tauri::command]
@@ -410,7 +417,7 @@ pub fn run() {
             _ui_lock: ui_lock,
         })
         .invoke_handler(tauri::generate_handler![
-            boot_info, identity_rebuilt_notice, startup_status, startup_retry, startup_details, startup_open_logs, startup_open_services,
+            boot_info, take_status_open, identity_rebuilt_notice, startup_status, startup_retry, startup_details, startup_open_logs, startup_open_services,
             open_diagnostics_folder,
             frontend_error,
             frontend_notice,
@@ -866,6 +873,10 @@ fn forward_events(app: &AppHandle) {
         // Backend IPC is not evidence of a Windows foreground grant.
         if matches!(ev, ApiEvent::ShowWindow) {
             show_background(&handle);
+        }
+        if matches!(ev, ApiEvent::OpenStatus) {
+            PENDING_STATUS_OPEN.store(true, std::sync::atomic::Ordering::Release);
+            show_main(&handle);
         }
     }));
 }
