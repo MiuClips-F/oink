@@ -69,28 +69,31 @@ fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
-fn power_helper_path() -> Result<PathBuf, String> {
+fn bundled_helper_from(executable: &Path, name: &str) -> Option<PathBuf> {
+    // Status commands run inside the nested UI helper
+    // (`Contents/Helpers/Oink.app/Contents/MacOS/oink`). Its nearest Contents
+    // directory has no Helpers folder; the outer application does.
+    executable
+        .ancestors()
+        .filter(|path| path.file_name().is_some_and(|part| part == "Contents"))
+        .map(|contents| contents.join("Helpers").join(name))
+        .find(|path| path.is_file())
+}
+
+fn bundled_helper_path(name: &str) -> Result<PathBuf, String> {
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
-    let helper = executable
-        .parent()
-        .and_then(Path::parent)
-        .map(|contents| contents.join("Helpers").join("oink-power-helper"))
-        .ok_or_else(|| "cannot locate Oink application bundle".to_owned())?;
-    helper
-        .is_file()
-        .then_some(helper)
-        .ok_or_else(|| "Oink power helper is missing; reinstall the packaged application".to_owned())
+    bundled_helper_from(&executable, name)
+        .ok_or_else(|| format!("Oink helper {name} is missing; reinstall the packaged application"))
+}
+
+fn power_helper_path() -> Result<PathBuf, String> {
+    bundled_helper_path("oink-power-helper")
 }
 
 fn airpods_snapshot() -> Option<serde_json::Value> {
     static READY: OnceLock<bool> = OnceLock::new();
     let ready = *READY.get_or_init(|| {
-        let Some(helper) = std::env::current_exe()
-            .ok()
-            .and_then(|executable| executable.parent().and_then(Path::parent).map(Path::to_path_buf))
-            .map(|contents| contents.join("Helpers").join("oink-airpods-helper"))
-            .filter(|path| path.is_file())
-        else {
+        let Ok(helper) = bundled_helper_path("oink-airpods-helper") else {
             return false;
         };
         Command::new(helper).arg("--self-test").output().is_ok_and(|output| {
@@ -98,6 +101,30 @@ fn airpods_snapshot() -> Option<serde_json::Value> {
         })
     });
     ready.then(|| serde_json::json!({ "protocol": 1, "helper_ready": true }))
+}
+
+fn powerui_helper_path() -> Result<PathBuf, String> {
+    bundled_helper_path("oink-powerui-helper")
+}
+
+fn run_powerui_helper(verb: &str) -> Result<(), String> {
+    let helper = powerui_helper_path()?;
+    let output = Command::new(helper)
+        .arg(verb)
+        .output()
+        .map_err(|error| error.to_string())?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    Err(if !stderr.is_empty() {
+        stderr
+    } else if !stdout.is_empty() {
+        stdout
+    } else {
+        "PowerUI helper failed".to_owned()
+    })
 }
 
 /// Run Oink's closed-set power helper through the OS authorization dialog.
@@ -450,19 +477,11 @@ fn display_snapshot(hardware: Option<&HardwareSnapshot>) -> Option<serde_json::V
             command_output("/usr/sbin/ioreg", &["-r", "-c", "AppleARMBacklight", "-d", "2", "-w0"])
                 .and_then(|output| parse_brightness(&output))
         });
-    let keep_awake = command_output("/usr/bin/pmset", &["-g", "assertions"]).and_then(|assertions| {
-        assertions.lines().find_map(|line| {
-            let fields = line.split_whitespace().collect::<Vec<_>>();
-            if fields.first().copied() != Some("PreventUserIdleDisplaySleep") {
-                return None;
-            }
-            match fields.get(1).copied() {
-                Some("1") => Some(true),
-                Some("0") => Some(false),
-                _ => None,
-            }
-        })
-    });
+    // Only report Oink's own screen-awake request. Reading the system-wide
+    // `PreventUserIdleDisplaySleep` counter would show "on" whenever another
+    // app (a video call, a capture tool, or the Harness itself) holds a wake
+    // assertion, and toggling Oink's tile could then never turn it off.
+    let keep_awake = keep_awake_active();
     let (display_count, primary_name, resolution, primary_builtin) = command_output(
         "/usr/sbin/system_profiler",
         &["SPDisplaysDataType", "-detailLevel", "mini", "-json"],
@@ -1229,6 +1248,12 @@ fn set_status_trio_control_blocking(control: &str, value: serde_json::Value) -> 
         "low_power" => run_power_helper("set-low-power", bool_control(&value)?),
         "high_power" => run_power_helper("set-high-power", bool_control(&value)?),
         "sleep_disabled" => run_power_helper("set-sleep-disabled", bool_control(&value)?),
+        "charge_to_full" => {
+            if !bool_control(&value)? {
+                return Err("charge_to_full only accepts true".to_owned());
+            }
+            run_powerui_helper("charge-to-full")
+        }
         "keep_awake" => set_keep_awake(bool_control(&value)?),
         "brightness" => set_brightness(numeric_control(&value, 1.0)?),
         _ => Err(format!("unknown status trio control: {control}")),
@@ -1256,6 +1281,20 @@ fn set_keep_awake(enabled: bool) -> Result<(), String> {
         .map_err(|error| format!("failed to start caffeinate: {error}"))?;
     *slot = Some(child);
     Ok(())
+}
+
+fn keep_awake_active() -> Option<bool> {
+    let mut slot = keep_awake_child().lock().ok()?;
+    let Some(child) = slot.as_mut() else {
+        return Some(false);
+    };
+    match child.try_wait() {
+        Ok(None) => Some(true),
+        _ => {
+            *slot = None;
+            Some(false)
+        }
+    }
 }
 
 fn dock_groups_file() -> PathBuf {
@@ -1728,6 +1767,22 @@ pub fn dock_group_reveal(name: String) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bundled_helpers_resolve_from_nested_ui_app_to_outer_bundle() {
+        let root = std::env::temp_dir().join(format!("oink-helper-path-{}", std::process::id()));
+        let nested = root.join("Outer.app/Contents/Helpers/Oink.app/Contents/MacOS");
+        let helpers = root.join("Outer.app/Contents/Helpers");
+        fs::create_dir_all(&nested).unwrap();
+        fs::create_dir_all(&helpers).unwrap();
+        let executable = nested.join("oink");
+        fs::write(&executable, b"test").unwrap();
+        let expected = helpers.join("oink-powerui-helper");
+        fs::write(&expected, b"test").unwrap();
+        assert_eq!(bundled_helper_from(&executable, "oink-powerui-helper"), Some(expected));
+        assert_eq!(bundled_helper_from(&executable, "missing-helper"), None);
+        let _ = fs::remove_dir_all(root);
+    }
 
     #[test]
     fn group_names_are_cleaned_without_path_components() {

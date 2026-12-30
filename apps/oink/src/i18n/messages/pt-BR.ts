@@ -1235,6 +1235,7 @@ export const ptBR: Catalog = {
   "协议助手已就绪": "Protocolo do auxiliar pronto",
   "未检测到 AirPods": "Nenhum AirPods detectado",
   "立即充满电": "Carregar até 100%",
+  "已请求立即充满电": "Carregamento até 100% solicitado",
   "充电器输入": "Entrada do carregador",
   "未在充电": "Não está carregando",
   "已连接电源": "Conectado à energia",

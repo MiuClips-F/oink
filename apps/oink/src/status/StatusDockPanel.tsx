@@ -177,7 +177,17 @@ export function StatusDockPanel({ onClose, version, build }: StatusDockPanelProp
       await shell.setStatusTrioControl(control, value);
       await refresh();
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : '系统控制未执行');
+      setMessage(typeof error === 'string' ? error : error instanceof Error ? error.message : '系统控制未执行');
+    }
+  };
+  const chargeToFull = async () => {
+    try {
+      setMessage(null);
+      await shell.setStatusTrioControl('charge_to_full', true);
+      setMessage(tr('已请求立即充满电'));
+      await refresh();
+    } catch (error) {
+      setMessage(typeof error === 'string' ? error : error instanceof Error ? error.message : '系统控制未执行');
     }
   };
   const queueControl = (control: string, value: number) => {
@@ -330,7 +340,7 @@ export function StatusDockPanel({ onClose, version, build }: StatusDockPanelProp
             </article>
           </div>
 
-          <button type="button" className="st-charge-button" onClick={() => setMessage(`${tr('立即充满电')}：${tr('私有接口未接入')}`)}>
+          <button type="button" className="st-charge-button" onClick={() => { void chargeToFull(); }}>
             <Glyph name="bolt" size={20} />
             <span>{tr('立即充满电')}</span>
           </button>

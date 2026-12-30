@@ -1231,6 +1231,7 @@ export const en = {
   "协议助手已就绪": "Helper protocol ready",
   "未检测到 AirPods": "No AirPods detected",
   "立即充满电": "Charge to Full Now",
+  "已请求立即充满电": "Requested Charge to Full Now",
   "充电器输入": "Charger input",
   "未在充电": "Not charging",
   "已连接电源": "Connected to power",
