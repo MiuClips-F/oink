@@ -7,7 +7,7 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Child, Command},
     sync::{Mutex, OnceLock},
     time::Instant,
 };
@@ -476,8 +476,9 @@ fn display_snapshot(hardware: Option<&HardwareSnapshot>) -> Option<serde_json::V
         "resolution": resolution,
         "is_builtin": primary_builtin,
         "sleep_disabled": hardware.and_then(|hardware| hardware.sleep_disabled),
-        // macOS does not expose a stable public read-only signal for this state.
-        "lid_sleep_prevented": serde_json::Value::Null,
+        // `pmset disablesleep` is the same system switch used for closed-lid
+        // operation, so it is also the best public readback for this state.
+        "lid_sleep_prevented": hardware.and_then(|hardware| hardware.sleep_disabled),
     }))
 }
 
@@ -1228,9 +1229,33 @@ fn set_status_trio_control_blocking(control: &str, value: serde_json::Value) -> 
         "low_power" => run_power_helper("set-low-power", bool_control(&value)?),
         "high_power" => run_power_helper("set-high-power", bool_control(&value)?),
         "sleep_disabled" => run_power_helper("set-sleep-disabled", bool_control(&value)?),
+        "keep_awake" => set_keep_awake(bool_control(&value)?),
         "brightness" => set_brightness(numeric_control(&value, 1.0)?),
         _ => Err(format!("unknown status trio control: {control}")),
     }
+}
+
+fn keep_awake_child() -> &'static Mutex<Option<Child>> {
+    static CHILD: OnceLock<Mutex<Option<Child>>> = OnceLock::new();
+    CHILD.get_or_init(|| Mutex::new(None))
+}
+
+fn set_keep_awake(enabled: bool) -> Result<(), String> {
+    let mut slot = keep_awake_child().lock().map_err(|error| error.to_string())?;
+    if let Some(mut child) = slot.take() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    if !enabled {
+        return Ok(());
+    }
+    let parent = std::process::id().to_string();
+    let child = Command::new("/usr/bin/caffeinate")
+        .args(["-d", "-i", "-w", &parent])
+        .spawn()
+        .map_err(|error| format!("failed to start caffeinate: {error}"))?;
+    *slot = Some(child);
+    Ok(())
 }
 
 fn dock_groups_file() -> PathBuf {
