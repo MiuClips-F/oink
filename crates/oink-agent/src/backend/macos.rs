@@ -213,10 +213,21 @@ define_class!(
                 && let Ok(view) = node.device_cards() {
                 let system = objc2_foundation::NSLocale::preferredLanguages().firstObject().map_or_else(String::new, |s|s.to_string());
                 let language = node.ui_preferences().map(|p|p.ui_language).unwrap_or(crate::config::UiLanguage::Auto).resolve(&system);
-                let model = crate::native_controls::model(&view, language);
+                let mut model = crate::native_controls::model(&view, language);
+                crate::status_trio::append_menu(&mut model, language);
                 let menu = crate::native_controls::macos::Menu::new(&model, |id| {
                     let id = id.to_owned();
                     std::thread::spawn(move || {
+                        if id == "status-open" {
+                            on_main(request_window);
+                            return;
+                        }
+                        if let Some(result) = crate::status_trio::dispatch(&id) {
+                            if let Err(error) = result {
+                                tracing::warn!(%error, "Status Trio native control failed");
+                            }
+                            return;
+                        }
                         let result = super::node().and_then(|node| crate::native_controls::dispatch(&node, &id));
                         match result {
                             Ok(Some(crate::native_controls::ShellAction::Quit)) => crate::update::request_quit(),

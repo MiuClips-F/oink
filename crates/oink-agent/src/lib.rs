@@ -64,6 +64,8 @@ use snapshot_tests::common::watchdog as test_watchdog;
 pub mod update;
 
 pub mod native_controls;
+#[cfg(target_os = "macos")]
+pub mod status_trio;
 pub mod tray;
 
 #[cfg(any(windows, test))]

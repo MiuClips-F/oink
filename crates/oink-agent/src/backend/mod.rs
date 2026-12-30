@@ -63,6 +63,8 @@ pub(crate) fn attach(node: &Node) {
         }),
         crate::api::LiveViews::default(),
     );
+    #[cfg(target_os = "macos")]
+    crate::status_trio::warm();
 }
 
 pub(crate) fn node() -> ApiResult<Node> {

@@ -17,6 +17,8 @@ pub mod id;
 pub mod input;
 pub mod input_transform;
 pub mod logging;
+#[cfg(target_os = "macos")]
+pub mod macos_sensors;
 pub mod panel_policy;
 pub mod paths;
 pub mod process;

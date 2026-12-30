@@ -5,6 +5,7 @@ dist/
 .release-tools/
 __pycache__/
 *.log
+native/airpods/build/
 
 # OS / editor
 .DS_Store

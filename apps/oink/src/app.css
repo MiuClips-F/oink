@@ -735,6 +735,8 @@ body:has(.oink-app[data-view="main"]) { background: transparent; }
 .oink-app[data-package-drag] .win__cover-bar { left: 100px; right: auto; color: var(--ok-text-2); font-weight: 600; font-size: 14px; }
 .oink-app[data-package-drag][data-platform="win"] .win__cover-bar { left: 16px; }
 
+.status-dock-host { min-width: 0; min-height: 0; display: grid; overflow: hidden; background: var(--ok-bg); }
+
 .shortcut-mouse { width: 18px; height: 20px; display: block; }
 .shortcut-mouse__active { fill: var(--ok-accent); stroke: var(--ok-accent); }
 

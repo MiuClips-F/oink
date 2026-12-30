@@ -38,6 +38,10 @@ mod windows_hotkey;
 mod commands;
 #[cfg(target_os = "macos")]
 mod dock_controls;
+#[cfg(target_os = "macos")]
+mod dock_interaction;
+#[cfg(any(target_os = "macos", test))]
+mod dock_preview;
 #[cfg(windows)]
 mod jump_controls;
 #[cfg(target_os = "macos")]
@@ -50,6 +54,8 @@ mod native_controls;
 mod native_menu;
 #[cfg(any(target_os = "macos", windows))]
 mod shell;
+#[cfg(target_os = "macos")]
+mod status_dock;
 #[cfg(any(target_os = "macos", windows))]
 mod system_locale;
 #[cfg(target_os = "macos")]

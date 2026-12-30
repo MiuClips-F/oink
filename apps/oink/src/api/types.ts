@@ -12,6 +12,123 @@ export interface ScreenKey { device: DeviceKey; display: string }
 
 export type { ApiError } from './cards';
 
+export interface StatusTrioWifi {
+  interface: string;
+  ssid: string | null;
+  associated: boolean;
+  ip_address: string | null;
+}
+
+export interface StatusTrioBluetooth {
+  connected_count: number;
+  names: string[];
+  paired_count?: number | null;
+  paired_names?: string[];
+}
+
+export interface StatusTrioAudioInput {
+  count: number;
+  names: string[];
+  default_name: string | null;
+}
+
+export interface StatusTrioThermal {
+  warning_level: string | null;
+  performance_warning_level: string | null;
+  available: boolean;
+}
+
+export interface StatusTrioBattery {
+  percent?: number | null;
+  charging?: boolean | null;
+  time_remaining?: string | null;
+  power_source?: string | null;
+  input_power_watts?: number | null;
+  system_power_watts?: number | null;
+  battery_power_watts?: number | null;
+  adapter_watts?: number | null;
+}
+
+export interface StatusTrioVolume {
+  output_volume?: number | null;
+  input_volume?: number | null;
+  output_muted?: boolean | null;
+  input_muted?: boolean | null;
+  output_device?: string | null;
+  input_device?: string | null;
+}
+
+export interface StatusTrioDisplay {
+  brightness?: number | null;
+  display_count?: number | null;
+  keep_awake?: boolean | null;
+  lid_sleep_prevented?: boolean | null;
+  primary_name?: string | null;
+  resolution?: string | null;
+  is_builtin?: boolean | null;
+  sleep_disabled?: boolean | null;
+}
+
+export interface StatusTrioNetwork {
+  interface?: string | null;
+  ip_address?: string | null;
+  download_bytes_per_second?: number | null;
+  upload_bytes_per_second?: number | null;
+  service_name?: string | null;
+  is_wifi?: boolean | null;
+}
+
+export interface StatusTrioVpn {
+  connected?: boolean | null;
+  name?: string | null;
+  status?: string | null;
+  connected_count?: number | null;
+  connections?: Array<{ name: string; state: string; connected: boolean }>;
+}
+
+export interface StatusTrioGpu {
+  usage_percent?: number | null;
+  temperature_c?: number | null;
+  memory_used_bytes?: number | null;
+  model?: string | null;
+  core_count?: number | null;
+}
+
+export interface StatusTrioFan {
+  count?: number | null;
+  rpms?: number[];
+  average_rpm?: number | null;
+  maximum_rpm?: number | null;
+  maximum_limit_rpm?: number | null;
+  fanless?: boolean | null;
+}
+
+export interface StatusTrioSnapshot {
+  cpu: Record<string, unknown> | null;
+  ram: Record<string, unknown> | null;
+  disk: Record<string, unknown> | null;
+  battery: StatusTrioBattery | null;
+  low_power: boolean | null;
+  high_power: boolean | null;
+  volume: StatusTrioVolume | null;
+  display: StatusTrioDisplay | null;
+  wifi: StatusTrioWifi | null;
+  bluetooth: StatusTrioBluetooth | null;
+  audio_input: StatusTrioAudioInput | null;
+  audio_output?: StatusTrioAudioInput | null;
+  thermal: StatusTrioThermal | null;
+  network?: StatusTrioNetwork | null;
+  vpn?: StatusTrioVpn | null;
+  gpu?: StatusTrioGpu | null;
+  fan?: StatusTrioFan | null;
+  airpods?: { protocol?: number; helper_ready?: boolean } | null;
+}
+
+export interface DockGroup {
+  name: string;
+  app_paths: string[];
+}
+
 export type Os = "macos" | "windows" | "linux" | "other";
 
 export interface DeviceSummary {

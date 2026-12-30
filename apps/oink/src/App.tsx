@@ -61,6 +61,7 @@ import type { SectionId } from './settings/schema';
 import { problemText, tr, useLanguage } from './i18n';
 import { version } from './version';
 import './settings/settings.css';
+import { StatusDockPanel } from './status/StatusDockPanel';
 async function windowAction(action: 'minimize' | 'toggleMaximize' | 'close', platform: 'win' | 'mac') {
     if (!inTauri)
         return;
@@ -131,6 +132,7 @@ export function App() {
     const [navSwitched,setNavSwitched] = useState(false);
     const [settingsMounted,setSettingsMounted] = useState(false);
     const [screenOnly,setScreenOnly] = useState(false);
+    const [statusOpen, setStatusOpen] = useState(false);
     const [query, setQuery] = useState('');
     const [section, setSection] = useState<SectionId>('general');
     const [jump, setJump] = useState<SettingsJump | null>(null);
@@ -144,6 +146,9 @@ export function App() {
     const onboardingBusy = useRef(false);
     const onboardTimer = useRef(0);
     const onboarding = !remotePaused && view === 'main' && (onboard === null ? !!state.overview && !state.overview.onboarding_done : onboard !== 'off');
+    useEffect(() => {
+        if (view !== 'main' || remotePaused || navMode !== 'devices') setStatusOpen(false);
+    }, [navMode, remotePaused, view]);
     useLocalAddressRefresh(view === 'main' && navMode === 'add' && !remotePaused && !onboarding);
     useEffect(() => {
         if (view === 'main' && state.overview && onboard === null) setOnboard(state.overview.onboarding_done ? 'off' : 'on');
@@ -189,6 +194,7 @@ export function App() {
     // A device-local editing preference; only manual canvas edits compact.
     const compactLayout = prefs.presentation.compact_layout;
     const setNavMode = (mode: typeof navMode) => {
+        setStatusOpen(false);
         if (mode === navMode) return;
         if (mode === 'settings') setSettingsMounted(true);
         setNavSwitched(true); setNavModeState(mode);
@@ -710,13 +716,13 @@ export function App() {
                     else if (!remotePaused) {
                         setNavOpen(true);
                         setNavMode(navMode === action ? 'devices' : action);
-                    } }} version={state.boot?.version ?? version} sideExtra={navMode === 'add' ? <SelfInfo container={winEl}/> : null} titleEnd={<><UpgradeButton/><PromoArea sponsor={!prefs.presentation.hide_sponsor} container={winEl}/></>} titleCenter={self?.paused ? <span className="win__paused"><PauseGlyph/>{tr('共享已暂停')}</span> : null} navBack={!remotePaused && platform === 'win' && navMode !== 'devices' ? { title: navMode === 'add' ? tr('添加设备') : tr('设置'), label: tr('返回设备列表'), onBack: () => setNavMode('devices') } : null} nav={collapsed => remotePaused ? null : <>
+         } }} version={state.boot?.version ?? version} sideExtra={navMode === 'add' ? <SelfInfo container={winEl}/> : null} titleEnd={<>{platform === 'mac' && !remotePaused && <Button variant="ghost" size="sm" iconOnly aria-label="打开系统状态与程序坞" aria-pressed={statusOpen} onClick={() => setStatusOpen(open => !open)}><Icon name="monitor"/></Button>}<UpgradeButton/><PromoArea sponsor={!prefs.presentation.hide_sponsor} container={winEl}/></>} titleCenter={self?.paused ? <span className="win__paused"><PauseGlyph/>{tr('共享已暂停')}</span> : null} navBack={!remotePaused && platform === 'win' && navMode !== 'devices' ? { title: navMode === 'add' ? tr('添加设备') : tr('设置'), label: tr('返回设备列表'), onBack: () => setNavMode('devices') } : null} nav={collapsed => remotePaused ? null : <>
           <div className="nav-stack">
             {platform === 'win' && <RequestsGroup pairing={pairing} collapsed={collapsed} onExpand={() => setNavOpen(true)} hidden={navMode === 'settings'}/>}
             <div className="nav-view" key={navMode} data-view={navMode} data-anim={navSwitched ? '' : undefined}>{platform === 'mac' && <><AddHead open={navMode !== 'devices'} title={navMode === 'add' ? tr('添加设备') : tr('设置')} onBack={() => setNavMode('devices')}/><RequestsGroup pairing={pairing} collapsed={collapsed} onExpand={() => setNavOpen(true)} hidden={navMode === 'settings'}/></>}{navMode === 'add' ? <AddPanel pairing={pairing}/> : navMode === 'settings' ? <SettingsNav platform={platform} query={query} onQuery={setQuery} active={section} onJump={id => setJump({ section: id, n: Date.now() })}/> : <DeviceList onGrantPermission={grantDevicePermission} onGrantAccessibility={() => { void accessibilityGrant.grant('accessibility'); }} devices={devices} selectedId={selectedDevice} onSelect={id => { setNavOpen(true); selectDevice(id); }} onToggle={toggle} onPause={menu.onPause} onSpeaker={menu.onSpeaker} onMicrophone={microphone} hiddenScreens={hiddenScreens} collapsed={collapsed} now={Date.now()} onReorder={(id, placement) => api.moveDeviceOrder(id, placement)}/>}</div>
           </div>
         </>}>
-        {remotePaused ? <div className="disp"><div className="disp__canvas"><StartupPanel raw="rdp"/></div></div> : <div className="disp" data-hidden={navMode === 'settings' ? '' : undefined} aria-hidden={navMode === 'settings' || undefined} inert={navMode === 'settings'}>
+         {remotePaused ? <div className="disp"><div className="disp__canvas"><StartupPanel raw="rdp"/></div></div> : statusOpen ? <div className="status-dock-host"><StatusDockPanel onClose={() => setStatusOpen(false)} /></div> : <div className="disp" data-hidden={navMode === 'settings' ? '' : undefined} aria-hidden={navMode === 'settings' || undefined} inert={navMode === 'settings'}>
           <VisuallyHidden id={hint}>{tr('方向键移动位置；Command 或 Ctrl 加方向键缩放；Shift 微调按键、拖动或缩放时按住可关闭吸附；Esc 取消选中')}</VisuallyHidden>
           <div className="disp__canvas" ref={canvas} aria-busy={savingLayout}>
             <div className="canvas-tools" role="toolbar" aria-label={tr('排列操作')}>

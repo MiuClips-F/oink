@@ -431,9 +431,23 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             crate::commands::shell_uninstall,
             crate::commands::open_cache_folder,
-            crate::commands::shell_set_status_icon,
-            crate::commands::shell_set_log_level,
-            crate::native_menu::shell_set_language
+             crate::commands::shell_set_status_icon,
+             crate::commands::shell_set_log_level,
+             #[cfg(target_os = "macos")]
+             crate::status_dock::status_trio_snapshot,
+             #[cfg(target_os = "macos")]
+             crate::status_dock::set_status_trio_control,
+             #[cfg(target_os = "macos")]
+             crate::status_dock::dock_groups_list,
+             #[cfg(target_os = "macos")]
+             crate::status_dock::dock_group_create,
+             #[cfg(target_os = "macos")]
+             crate::status_dock::dock_group_open,
+              #[cfg(target_os = "macos")]
+              crate::status_dock::dock_group_reveal,
+              #[cfg(target_os = "macos")]
+              crate::dock_preview::dock_hover_target,
+              crate::native_menu::shell_set_language
         ])
         .setup(|app| {
             app.manage(crate::sponsor::SponsorList::start());
@@ -508,6 +522,8 @@ pub fn run() {
             }
             forward_events(&handle);
             crate::native_controls::initialize(&handle);
+            #[cfg(target_os = "macos")]
+            crate::dock_interaction::install();
             #[cfg(windows)]
             if let Some(id) = oink_agent::native_controls::launch_command(std::env::args().skip(1)) {
                 crate::native_controls::invoke(&handle,&id);
@@ -695,6 +711,8 @@ pub fn run() {
             api.prevent_exit();
         }
         if matches!(event, tauri::RunEvent::Exit) {
+            #[cfg(target_os = "macos")]
+            crate::dock_interaction::closed();
             crate::shell::shutdown(handle);
             // Tauri's event loop exits the process directly, skipping main's guard.
             oink_agent::logs::flush();

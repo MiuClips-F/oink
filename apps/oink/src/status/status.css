@@ -1,0 +1,43 @@
+.status-dock {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--ok-bg);
+  color: var(--ok-text);
+}
+.status-dock__header { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; padding: 26px 30px 18px; border-bottom: 1px solid var(--ok-line-2); }
+.status-dock__eyebrow { margin: 0 0 4px; color: var(--ok-accent); font: 700 11px/1 var(--ok-font-mono); letter-spacing: .12em; }
+.status-dock h2 { margin: 0; font: 700 23px/1.2 var(--ok-font-display); }
+.status-dock__sub { margin: 7px 0 0; color: var(--ok-text-3); font-size: 12px; }
+.status-dock__actions { display: flex; align-items: center; gap: 6px; }
+.status-dock__scroll { min-height: 0; overflow: auto; scrollbar-gutter: stable; overscroll-behavior: contain; padding: 20px 30px 34px; }
+.status-dock__section { margin: 0 auto 22px; max-width: 920px; }
+.status-dock__section-title { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 9px; }
+.status-dock__section-title h3 { margin: 0; font-size: 14px; }
+.status-dock__section-title span { color: var(--ok-text-3); font-size: 11px; }
+.status-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 9px; }
+.status-card { min-width: 0; padding: 14px; border-radius: var(--ok-r-3); background: var(--ok-surface); box-shadow: inset 0 0 0 1px var(--ok-line-2); }
+.status-card--unavailable { opacity: .72; }
+.status-card__label { display: block; color: var(--ok-text-3); font-size: 11px; }
+.status-card__value { display: block; margin-top: 7px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 650 19px/1.1 var(--ok-font-display); }
+.status-card small { display: block; min-height: 1.3em; margin-top: 7px; overflow-wrap: anywhere; color: var(--ok-text-3); font-size: 11px; line-height: 1.35; }
+.status-card__value--accent { color: var(--ok-accent); }
+.status-controls { display: grid; gap: 11px; padding: 15px; border-radius: var(--ok-r-3); background: var(--ok-surface); box-shadow: inset 0 0 0 1px var(--ok-line-2); }
+.status-control, .status-control__display { display: grid; grid-template-columns: 115px minmax(100px, 1fr) 48px; align-items: center; gap: 12px; font-size: 12px; }
+.status-control output { color: var(--ok-text-2); text-align: right; font-variant-numeric: tabular-nums; }
+.status-control input[type="range"], .status-control__display input[type="range"] { width: 100%; accent-color: var(--ok-accent); }
+.status-control__toggles { display: flex; gap: 8px; padding-top: 2px; }
+.status-control__display { grid-template-columns: 115px minmax(100px, 1fr); }
+.dock-groups { display: grid; gap: 7px; }
+.dock-group { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 11px 13px; border-radius: var(--ok-r-3); background: var(--ok-surface); box-shadow: inset 0 0 0 1px var(--ok-line-2); }
+.dock-group strong, .dock-group span { display: block; }
+.dock-group strong { font-size: 13px; }
+.dock-group span { margin-top: 3px; color: var(--ok-text-3); font-size: 11px; }
+.dock-group__actions { display: flex; gap: 4px; }
+.dock-create { display: grid; grid-template-columns: 180px minmax(0, 1fr) auto; align-items: end; gap: 9px; margin-top: 10px; padding: 13px; border-radius: var(--ok-r-3); background: var(--ok-well); }
+.dock-create label { display: grid; gap: 5px; color: var(--ok-text-3); font-size: 11px; }
+.dock-create input, .dock-create textarea { box-sizing: border-box; width: 100%; resize: vertical; border: 1px solid var(--ok-line); border-radius: var(--ok-r-2); background: var(--ok-surface); color: var(--ok-text); padding: 8px 9px; font: 12px/1.35 var(--ok-font); }
+.status-dock__message, .status-dock__loading { margin: 12px 30px 0; padding: 9px 12px; border-radius: var(--ok-r-2); background: var(--ok-well); color: var(--ok-text-2); font-size: 12px; }
+.status-dock__empty { margin: 0; padding: 14px; border-radius: var(--ok-r-3); color: var(--ok-text-3); background: var(--ok-surface); font-size: 12px; }
+@media (max-width: 780px) { .status-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } .dock-create { grid-template-columns: 1fr; } .status-control, .status-control__display { grid-template-columns: 90px minmax(80px, 1fr) 42px; } }

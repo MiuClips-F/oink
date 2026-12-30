@@ -143,6 +143,12 @@ export const shell = {
   setStatusIcon: (visible: boolean) => transport.shell<void>('shell_set_status_icon', {visible}),
   openCacheFolder: () => transport.shell<void>('open_cache_folder'),
   openDiagnosticsFolder: () => transport.shell<void>('open_diagnostics_folder'),
+  statusTrioSnapshot: () => transport.shell<import('./types').StatusTrioSnapshot>('status_trio_snapshot'),
+  setStatusTrioControl: (control: string, value: boolean | number) => transport.shell<void>('set_status_trio_control', { control, value }),
+  dockGroupsList: () => transport.shell<import('./types').DockGroup[]>('dock_groups_list'),
+  dockGroupCreate: (name: string, appPaths: string[]) => transport.shell<import('./types').DockGroup>('dock_group_create', { name, app_paths: appPaths }),
+  dockGroupOpen: (name: string) => transport.shell<void>('dock_group_open', { name }),
+  dockGroupReveal: (name: string) => transport.shell<void>('dock_group_reveal', { name }),
 
   liveViews: (views: T.LiveViews) => transport.shell<void>("live_views", { views }),
   bootInfo: () => transport.shell<T.BootInfo>("boot_info"),
