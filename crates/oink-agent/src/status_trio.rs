@@ -11,14 +11,29 @@ use std::time::{Duration, Instant};
 use crate::config::UiLanguage;
 use crate::native_controls::{Group, Item, Model};
 
-const REFRESH_AFTER: Duration = Duration::from_secs(4);
+// The menu-bar snapshot is shared by the status item and the live popover.
+// Keep one complete refresh per interval instead of launching overlapping
+// command-line probes on every UI tick.
+pub const POPOVER_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
+const REFRESH_AFTER: Duration = POPOVER_REFRESH_INTERVAL;
+const FRESH_SNAPSHOT_TIMEOUT: Duration = Duration::from_millis(2400);
+const NETWORK_IDENTITY_REFRESH_AFTER: Duration = Duration::from_secs(30);
+const VPN_REFRESH_AFTER: Duration = Duration::from_secs(5);
+const BLUETOOTH_REFRESH_AFTER: Duration = Duration::from_secs(4);
+const AUDIO_REFRESH_AFTER: Duration = Duration::from_secs(8);
+const DISPLAY_COUNT_REFRESH_AFTER: Duration = Duration::from_secs(60);
+const DISK_REFRESH_AFTER: Duration = Duration::from_secs(15);
+const RAM_REFRESH_AFTER: Duration = Duration::from_secs(2);
+const THERMAL_REFRESH_AFTER: Duration = Duration::from_secs(5);
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
 pub struct Snapshot {
     pub cpu_percent: Option<u8>,
     pub cpu_temperature_c: Option<f64>,
+    pub cpu_temperature_max_c: Option<f64>,
     pub gpu_usage_percent: Option<f64>,
     pub gpu_temperature_c: Option<f64>,
+    pub gpu_temperature_max_c: Option<f64>,
     pub gpu_memory_used_bytes: Option<u64>,
     pub ram_percent: Option<u8>,
     pub ram_used_bytes: Option<u64>,
@@ -26,13 +41,18 @@ pub struct Snapshot {
     pub swap_used_bytes: Option<u64>,
     pub swap_total_bytes: Option<u64>,
     pub disk_percent: Option<u8>,
+    pub disk_used_bytes: Option<u64>,
+    pub disk_total_bytes: Option<u64>,
     pub disk_read_bytes_per_second: Option<u64>,
     pub disk_write_bytes_per_second: Option<u64>,
     pub fan_count: Option<u32>,
     pub fan_rpm: Option<f64>,
+    pub fan_rpms: Vec<f64>,
+    pub fan_rpm_limits: Vec<f64>,
     pub fan_average_rpm: Option<f64>,
     pub fan_limit_rpm: Option<f64>,
     pub battery_percent: Option<u8>,
+    pub battery_temperature_c: Option<f64>,
     pub battery_charging: Option<bool>,
     pub battery_power_source: Option<String>,
     pub battery_time_remaining: Option<String>,
@@ -54,6 +74,7 @@ pub struct Snapshot {
     pub network_ip: Option<String>,
     pub vpn_connected: Option<bool>,
     pub vpn_name: Option<String>,
+    pub bluetooth_powered: Option<bool>,
     pub bluetooth_count: Option<usize>,
     pub bluetooth_names: Vec<String>,
     pub bluetooth_paired_names: Vec<String>,
@@ -75,7 +96,53 @@ struct Cache {
     snapshot: Snapshot,
     refreshed: Option<Instant>,
     refreshing: bool,
+    generation: u64,
     network_sample: Option<(Instant, u64, u64)>,
+}
+
+type NetworkIdentity = (Option<String>, Option<String>, Option<String>);
+type VpnReading = (Option<bool>, Option<String>);
+type BluetoothReading = (Option<bool>, Option<usize>, Vec<String>, Vec<String>);
+type AudioReading = (Option<String>, Option<u8>, Option<u8>, Option<bool>, Option<String>);
+
+/// Values that change slowly still matter in the snapshot, but do not need a
+/// fresh `system_profiler` / `osascript` process every two seconds. Fast path
+/// probes (power draw, temperatures, fans, network throughput) stay on the main
+/// cadence.
+#[derive(Default)]
+struct ProbeCache {
+    network_identity: Option<(Instant, NetworkIdentity)>,
+    vpn: Option<(Instant, VpnReading)>,
+    bluetooth: Option<(Instant, BluetoothReading)>,
+    audio: Option<(Instant, AudioReading)>,
+    display_count: Option<(Instant, Option<usize>)>,
+    disk: Option<(Instant, (Option<u8>, Option<u64>, Option<u64>))>,
+    ram: Option<(Instant, (Option<u8>, Option<u64>, Option<u64>))>,
+    thermal: Option<(Instant, Option<String>)>,
+}
+
+fn probe_cache() -> &'static Mutex<ProbeCache> {
+    static CACHE: OnceLock<Mutex<ProbeCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(ProbeCache::default()))
+}
+
+fn cached_probe<T: Clone>(
+    slot: fn(&mut ProbeCache) -> &mut Option<(Instant, T)>,
+    ttl: Duration,
+    probe: impl FnOnce() -> T,
+) -> T {
+    {
+        let mut state = probe_cache().lock().unwrap_or_else(|error| error.into_inner());
+        if let Some((sampled, value)) = slot(&mut state).as_ref() {
+            if sampled.elapsed() < ttl {
+                return value.clone();
+            }
+        }
+    }
+    let value = probe();
+    let mut state = probe_cache().lock().unwrap_or_else(|error| error.into_inner());
+    *slot(&mut state) = Some((Instant::now(), value.clone()));
+    value
 }
 
 fn cache() -> &'static Mutex<Cache> {
@@ -144,17 +211,29 @@ fn ram_metrics() -> (Option<u8>, Option<u64>, Option<u64>) {
     )
 }
 
-fn disk_percent() -> Option<u8> {
+fn disk_metrics() -> (Option<u8>, Option<u64>, Option<u64>) {
     let mount = if std::path::Path::new("/System/Volumes/Data").is_dir() {
         "/System/Volumes/Data"
     } else {
         "/"
     };
-    let row = command_output("/bin/df", &["-k", mount])?.lines().last()?.to_owned();
+    let Some(row) = command_output("/bin/df", &["-k", mount]) else {
+        return (None, None, None);
+    };
+    let Some(row) = row.lines().last() else {
+        return (None, None, None);
+    };
     let fields = row.split_whitespace().collect::<Vec<_>>();
-    let total = fields.get(1)?.parse::<f64>().ok()?;
-    let used = fields.get(2)?.parse::<f64>().ok()?;
-    percent(used / total.max(1.0) * 100.0)
+    let total = fields.get(1).and_then(|value| value.parse::<f64>().ok());
+    let used = fields.get(2).and_then(|value| value.parse::<f64>().ok());
+    match (total, used) {
+        (Some(total), Some(used)) if total > 0.0 => (
+            percent(used / total * 100.0),
+            Some((used * 1024.0) as u64),
+            Some((total * 1024.0) as u64),
+        ),
+        _ => (None, None, None),
+    }
 }
 
 fn battery() -> (Option<u8>, Option<bool>, Option<String>, Option<String>) {
@@ -377,37 +456,46 @@ fn vpn() -> (Option<bool>, Option<String>) {
         .map_or((None, None), |(connected, name)| (Some(connected), name))
 }
 
-fn parse_screen_keep_awake(output: &str) -> Option<bool> {
-    output.lines().find_map(|line| {
-        let fields = line.split_whitespace().collect::<Vec<_>>();
-        if fields.first().copied() != Some("PreventUserIdleDisplaySleep") {
-            return None;
-        }
-        match fields.get(1).copied() {
-            Some("1") => Some(true),
-            Some("0") => Some(false),
-            _ => None,
-        }
-    })
+#[cfg(target_os = "macos")]
+fn owned_caffeinate(pid: i32) -> bool {
+    if pid <= 1 {
+        return false;
+    }
+    let mut buffer = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: `buffer` is writable for the supplied length. proc_pidpath only
+    // fills that buffer and returns the executable path length or a negative
+    // error for a missing/unreadable PID.
+    let length = unsafe { libc::proc_pidpath(pid, buffer.as_mut_ptr().cast(), buffer.len() as u32) };
+    length > 0 && &buffer[..length as usize] == b"/usr/bin/caffeinate"
+}
+
+#[cfg(not(target_os = "macos"))]
+fn owned_caffeinate(_pid: i32) -> bool {
+    false
 }
 
 fn screen_status() -> (Option<bool>, Option<bool>) {
-    let keep_awake =
-        command_output("/usr/bin/pmset", &["-g", "assertions"]).and_then(|output| parse_screen_keep_awake(&output));
+    // Other applications can hold PreventUserIdleDisplaySleep too. Only expose
+    // the caffeinate process that Oink's own status popover recorded in its
+    // pidfile, and verify the executable before calling the tile enabled.
+    let keep_awake = std::fs::read_to_string(oink_foundation::paths::data_dir().join("status-keep-awake.pid"))
+        .ok()
+        .and_then(|text| text.trim().parse::<i32>().ok())
+        .is_some_and(owned_caffeinate);
     // There is no stable public command-line status for the current login
     // window lock state. Keep it explicit in the menu instead of guessing.
-    (keep_awake, None)
+    (Some(keep_awake), None)
 }
 
-fn bluetooth_devices() -> (Option<usize>, Vec<String>, Vec<String>) {
+fn bluetooth_devices() -> (Option<bool>, Option<usize>, Vec<String>, Vec<String>) {
     let Some(output) = command_output(
         "/usr/sbin/system_profiler",
         &["SPBluetoothDataType", "-detailLevel", "mini", "-json"],
     ) else {
-        return (None, Vec::new(), Vec::new());
+        return (None, None, Vec::new(), Vec::new());
     };
     let Ok(value) = serde_json::from_str::<serde_json::Value>(&output) else {
-        return (None, Vec::new(), Vec::new());
+        return (None, None, Vec::new(), Vec::new());
     };
     fn collect(value: &serde_json::Value, connected: &mut Vec<String>, paired: &mut Vec<String>) {
         match value {
@@ -444,8 +532,27 @@ fn bluetooth_devices() -> (Option<usize>, Vec<String>, Vec<String>) {
     }
     let mut connected = Vec::new();
     let mut paired = Vec::new();
+    let powered = parse_bluetooth_power(&value);
     collect(&value, &mut connected, &mut paired);
-    (Some(connected.len()), connected, paired)
+    (powered, Some(connected.len()), connected, paired)
+}
+
+fn parse_bluetooth_power(value: &serde_json::Value) -> Option<bool> {
+    match value {
+        serde_json::Value::Object(object) => {
+            if let Some(state) = object.get("controller_state").and_then(serde_json::Value::as_str) {
+                if state.eq_ignore_ascii_case("attrib_on") || state.eq_ignore_ascii_case("on") {
+                    return Some(true);
+                }
+                if state.eq_ignore_ascii_case("attrib_off") || state.eq_ignore_ascii_case("off") {
+                    return Some(false);
+                }
+            }
+            object.values().find_map(parse_bluetooth_power)
+        }
+        serde_json::Value::Array(items) => items.iter().find_map(parse_bluetooth_power),
+        _ => None,
+    }
 }
 
 fn parse_volume_settings(text: &str) -> (Option<u8>, Option<u8>, Option<bool>) {
@@ -632,12 +739,19 @@ fn display_details() -> (Option<f64>, Option<usize>) {
                 .as_deref()
                 .and_then(parse_brightness_output)
         });
-    let display_count =
-        command_output("/usr/sbin/system_profiler", &["SPDisplaysDataType", "-json"]).and_then(|output| {
-            serde_json::from_str::<serde_json::Value>(&output)
-                .ok()
-                .map(|_| output.matches("\"_spdisplays_displayID\"").count())
-        });
+    let display_count = cached_probe(
+        |state| &mut state.display_count,
+        DISPLAY_COUNT_REFRESH_AFTER,
+        || {
+            command_output("/usr/sbin/system_profiler", &["SPDisplaysDataType", "-json"])
+                .and_then(|output| {
+                    serde_json::from_str::<serde_json::Value>(&output)
+                        .ok()
+                        .map(|_| output.matches("\"_spdisplays_displayID\"").count())
+                })
+                .filter(|count| *count > 0)
+        },
+    );
     (brightness, display_count.filter(|count| *count > 0))
 }
 
@@ -664,32 +778,48 @@ fn sample() -> Snapshot {
     let (low_power, high_power) = power_modes();
     let (wifi_interface, wifi_ssid, wifi_associated, wifi_ip, wifi_power) = wifi();
     let (network_download_rate, network_upload_rate) = network_rates();
-    let (network_interface, network_service, network_ip) = network_identity();
-    let (vpn_connected, vpn_name) = vpn();
-    let (bluetooth_count, bluetooth_names, bluetooth_paired_names) = bluetooth_devices();
-    let (audio_output, audio_output_volume, audio_input_volume, audio_muted, audio_input) = audio_devices();
+    let (network_interface, network_service, network_ip) = cached_probe(
+        |state| &mut state.network_identity,
+        NETWORK_IDENTITY_REFRESH_AFTER,
+        network_identity,
+    );
+    let (vpn_connected, vpn_name) = cached_probe(|state| &mut state.vpn, VPN_REFRESH_AFTER, vpn);
+    let (bluetooth_powered, bluetooth_count, bluetooth_names, bluetooth_paired_names) =
+        cached_probe(|state| &mut state.bluetooth, BLUETOOTH_REFRESH_AFTER, bluetooth_devices);
+    let (audio_output, audio_output_volume, audio_input_volume, audio_muted, audio_input) =
+        cached_probe(|state| &mut state.audio, AUDIO_REFRESH_AFTER, audio_devices);
     let (screen_keep_awake, screen_locked) = screen_status();
     let (display_brightness, display_count) = display_details();
-    let (ram_percent, ram_used_bytes, ram_total_bytes) = ram_metrics();
+    let (ram_percent, ram_used_bytes, ram_total_bytes) =
+        cached_probe(|state| &mut state.ram, RAM_REFRESH_AFTER, ram_metrics);
+    let (disk_percent, disk_used_bytes, disk_total_bytes) =
+        cached_probe(|state| &mut state.disk, DISK_REFRESH_AFTER, disk_metrics);
     Snapshot {
         cpu_percent: cpu_percent(),
         cpu_temperature_c: hardware.cpu_temperature_c,
+        cpu_temperature_max_c: hardware.cpu_temperature_max_c,
         gpu_usage_percent: hardware.gpu_usage_percent,
         gpu_temperature_c: hardware.gpu_temperature_c,
+        gpu_temperature_max_c: hardware.gpu_temperature_max_c,
         gpu_memory_used_bytes: hardware.gpu_memory_used_bytes,
         ram_percent,
         ram_used_bytes,
         ram_total_bytes,
         swap_used_bytes: hardware.swap_used_bytes,
         swap_total_bytes: hardware.swap_total_bytes,
-        disk_percent: disk_percent(),
+        disk_percent,
+        disk_used_bytes,
+        disk_total_bytes,
         disk_read_bytes_per_second: hardware.disk_read_bytes_per_second,
         disk_write_bytes_per_second: hardware.disk_write_bytes_per_second,
         fan_count: hardware.fan_count,
         fan_rpm: hardware.fan_maximum_rpm,
+        fan_rpms: hardware.fan_rpms,
+        fan_rpm_limits: hardware.fan_rpm_limits,
         fan_average_rpm: hardware.fan_average_rpm,
         fan_limit_rpm: hardware.fan_max_rpm_limit,
         battery_percent,
+        battery_temperature_c: hardware.battery_temperature_c,
         battery_charging,
         battery_power_source,
         battery_time_remaining,
@@ -711,6 +841,7 @@ fn sample() -> Snapshot {
         network_ip,
         vpn_connected,
         vpn_name,
+        bluetooth_powered,
         bluetooth_count,
         bluetooth_names,
         bluetooth_paired_names,
@@ -719,7 +850,7 @@ fn sample() -> Snapshot {
         audio_input_volume,
         audio_muted,
         audio_input,
-        thermal: thermal(),
+        thermal: cached_probe(|state| &mut state.thermal, THERMAL_REFRESH_AFTER, thermal),
         screen_keep_awake,
         screen_locked,
         display_brightness,
@@ -728,29 +859,35 @@ fn sample() -> Snapshot {
     }
 }
 
-fn request_refresh() {
-    let should_spawn = {
+fn request_refresh() -> u64 {
+    let (should_spawn, generation) = {
         let mut state = cache().lock().unwrap_or_else(|error| error.into_inner());
         if state.refreshing {
-            false
+            (false, state.generation)
         } else {
             state.refreshing = true;
-            true
+            state.generation = state.generation.wrapping_add(1);
+            (true, state.generation)
         }
     };
     if should_spawn {
         std::thread::spawn(|| {
-            let snapshot = sample();
+            // Keep the worker recoverable: a transient probe failure must not
+            // leave `refreshing` stuck and freeze every later refresh.
+            let snapshot = std::panic::catch_unwind(sample).ok();
             let mut state = cache().lock().unwrap_or_else(|error| error.into_inner());
-            state.snapshot = snapshot;
-            state.refreshed = Some(Instant::now());
+            if let Some(snapshot) = snapshot {
+                state.snapshot = snapshot;
+                state.refreshed = Some(Instant::now());
+            }
             state.refreshing = false;
         });
     }
+    generation
 }
 
 pub fn warm() {
-    request_refresh();
+    let _ = request_refresh();
 }
 
 fn cached_snapshot() -> Snapshot {
@@ -758,7 +895,7 @@ fn cached_snapshot() -> Snapshot {
         let state = cache().lock().unwrap_or_else(|error| error.into_inner());
         if state.refreshed.is_none_or(|time| time.elapsed() >= REFRESH_AFTER) {
             drop(state);
-            request_refresh();
+            let _ = request_refresh();
             cache()
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
@@ -769,6 +906,33 @@ fn cached_snapshot() -> Snapshot {
         }
     };
     snapshot
+}
+
+/// Serialize the current cached snapshot for Oink's independent status-popover
+/// helper. The snapshot refreshes in the background; a popup stays live without
+/// making menu-bar clicks wait for every hardware probe.
+pub fn snapshot_json() -> String {
+    serde_json::to_string(&cached_snapshot()).unwrap_or_else(|_| "{}".to_owned())
+}
+
+/// Capture a new sample for the live popover instead of returning the previous
+/// cache entry. Hardware power can change within a single second, so the
+/// streamer waits for its own refresh (or the one already in flight) before
+/// pushing the next row. The timeout keeps a slow probe from freezing the UI;
+/// in that case the last complete snapshot is sent and refreshed next tick.
+pub fn live_snapshot_json() -> String {
+    let target_generation = request_refresh();
+    let deadline = Instant::now() + FRESH_SNAPSHOT_TIMEOUT;
+    loop {
+        let state = cache().lock().unwrap_or_else(|error| error.into_inner());
+        // Do not publish an older in-flight result as if it were the sample
+        // requested by this popover tick.
+        if (!state.refreshing && state.generation >= target_generation) || Instant::now() >= deadline {
+            return serde_json::to_string(&state.snapshot).unwrap_or_else(|_| "{}".to_owned());
+        }
+        drop(state);
+        std::thread::sleep(Duration::from_millis(15));
+    }
 }
 
 fn text(language: UiLanguage, id: &str) -> &'static str {
@@ -1051,6 +1215,7 @@ pub fn menu_bar_icon_state() -> crate::status_icon::StatusIconState {
         && snapshot.network_interface == snapshot.wifi_interface;
     crate::status_icon::StatusIconState {
         battery_percent: snapshot.battery_percent.map(f32::from),
+        battery_charging: snapshot.battery_charging.unwrap_or(false),
         battery_plugged: plugged,
         network_connected,
         network_is_wifi,
@@ -1206,7 +1371,7 @@ pub fn append_menu(model: &mut Model, language: UiLanguage) {
             label: format!(
                 "{}  {}",
                 text(language, "battery_power"),
-                watts(snapshot.battery_power_watts)
+                watts(snapshot.battery_power_watts.map(f64::abs))
             ),
             checked: None,
             enabled: true,
@@ -1635,6 +1800,23 @@ lo0 16384 <Link#1> 00:00:00:00:00:00 2 0 100 2 0 200 0\n";
     }
 
     #[test]
+    fn parses_bluetooth_controller_power_and_connected_devices() {
+        let sample = serde_json::json!({
+            "SPBluetoothDataType": [{
+                "controller_properties": {"controller_state": "attrib_on"},
+                "device_connected": [{"Keyboard": {"device_connected": "attrib_yes"}}],
+                "device_not_connected": [{"Mouse": {"device_connected": "attrib_no"}}]
+            }]
+        });
+        assert_eq!(parse_bluetooth_power(&sample), Some(true));
+        assert_eq!(
+            parse_bluetooth_power(&serde_json::json!({"controller_state": "attrib_off"})),
+            Some(false)
+        );
+        assert_eq!(parse_bluetooth_power(&serde_json::json!({})), None);
+    }
+
+    #[test]
     fn parses_vpn_connection_and_service_name() {
         let output = "Available network connection services in the current set (*=active):\n\
 * (Connected) [Office VPN]\n  (Disconnected) [Old VPN]\n";
@@ -1645,13 +1827,6 @@ lo0 16384 <Link#1> 00:00:00:00:00:00 2 0 100 2 0 200 0\n";
             Some((false, None))
         );
         assert_eq!(parse_vpn_list("No services\n"), None);
-    }
-
-    #[test]
-    fn parses_screen_keep_awake_assertion() {
-        assert_eq!(parse_screen_keep_awake("PreventUserIdleDisplaySleep  1\n"), Some(true));
-        assert_eq!(parse_screen_keep_awake("PreventUserIdleDisplaySleep  0\n"), Some(false));
-        assert_eq!(parse_screen_keep_awake("NoUserIdleSystemSleepAssertion  1\n"), None);
     }
 
     #[test]
@@ -1692,5 +1867,56 @@ lo0 16384 <Link#1> 00:00:00:00:00:00 2 0 100 2 0 200 0\n";
     fn parses_apple_silicon_brightness_dictionary() {
         let output = r#""IODisplayParameters" = {"BrightnessMilliNits"={"value"=381794,"max"=1599999},"brightness"={"min"=0,"max"=65536,"value"=32768},"rawBrightness"={"value"=1488}}"#;
         assert_eq!(parse_brightness_output(output), Some(0.5));
+    }
+
+    #[test]
+    #[ignore]
+    fn profile_status_refresh_components() {
+        for _ in 0..3 {
+            let mut line = String::new();
+            macro_rules! timed {
+                ($name:literal, $body:expr) => {{
+                    let started = Instant::now();
+                    let _ = $body;
+                    line.push_str(&format!(
+                        " {}={:.1}ms",
+                        $name,
+                        started.elapsed().as_secs_f64() * 1000.0
+                    ));
+                }};
+            }
+            let total = Instant::now();
+            timed!("hardware", oink_foundation::macos_sensors::snapshot());
+            timed!("battery", battery());
+            timed!("power_modes", power_modes());
+            timed!("wifi", wifi());
+            timed!("net_rates", network_rates());
+            timed!("net_identity", network_identity());
+            timed!("vpn", vpn());
+            timed!("bluetooth", bluetooth_devices());
+            timed!("audio", audio_devices());
+            timed!("screen", screen_status());
+            timed!("display", display_details());
+            timed!("ram", ram_metrics());
+            timed!("disk", disk_metrics());
+            timed!("cpu", cpu_percent());
+            timed!("thermal", thermal());
+            fn self_cpu_ms() -> f64 {
+                let mut value = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+                // SAFETY: clock_gettime writes one initialized timespec.
+                unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut value) };
+                value.tv_sec as f64 * 1000.0 + value.tv_nsec as f64 / 1_000_000.0
+            }
+            let cpu_before = self_cpu_ms();
+            let sample_started = Instant::now();
+            let _ = sample();
+            let cpu_sample = self_cpu_ms() - cpu_before;
+            line.push_str(&format!(
+                " sample_total={:.1}ms sample_self_cpu={:.1}ms",
+                sample_started.elapsed().as_secs_f64() * 1000.0,
+                cpu_sample
+            ));
+            eprintln!("PROFILE{} total={:.1}ms", line, total.elapsed().as_secs_f64() * 1000.0);
+        }
     }
 }

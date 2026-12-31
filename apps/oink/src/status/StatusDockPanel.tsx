@@ -258,6 +258,8 @@ export function StatusDockPanel({ onClose, version, build }: StatusDockPanelProp
   const inputPower = numberValue(battery?.input_power_watts);
   const systemPower = numberValue(battery?.system_power_watts);
   const batteryPower = numberValue(battery?.battery_power_watts);
+  const batteryDischarging = !batteryCharging && batteryPower !== null && batteryPower < -0.2;
+  const batteryPowerMagnitude = batteryPower === null ? null : Math.abs(batteryPower);
 
   const keepAwake = booleanValue(display?.keep_awake);
   const lidAwake = booleanValue(display?.lid_sleep_prevented) ?? booleanValue(display?.sleep_disabled);
@@ -332,7 +334,7 @@ export function StatusDockPanel({ onClose, version, build }: StatusDockPanelProp
             </article>
             <article className="st-power-tile st-power-tile--gray">
               <Glyph name="batteryBolt" size={28} />
-              <div><strong>{watts(batteryPower)}</strong><small>{batteryCharging ? tr('充电中') : tr('未在充电')}</small></div>
+              <div><strong>{watts(batteryPowerMagnitude)}</strong><small>{batteryCharging ? tr('充电中') : batteryDischarging ? tr('放电中') : tr('未在充电')}</small></div>
             </article>
             <article className="st-power-tile st-power-tile--blue">
               <Glyph name="laptop" size={25} />
@@ -425,11 +427,10 @@ export function StatusDockPanel({ onClose, version, build }: StatusDockPanelProp
         </section>
 
         <section className="st-display" aria-label={tr('亮度')}>
-          <div className="st-slider-row st-slider-row--display">
+          <div className="st-slider-row">
             <span className="st-slider-row__icon"><Glyph name="sun" size={24} /></span>
             <div className="st-range-wrap">
-              {display?.is_builtin && <span className="st-range-tag">{displayName}</span>}
-              <input className="st-range" type="range" min="0" max="100" step="1" value={brightnessPercent} style={rangeStyle(brightnessPercent)} aria-label={tr('亮度')} aria-valuetext={`${brightnessPercent}%`} onChange={event => { queueControl('brightness', Number(event.target.value) / 100); }} />
+              <input className="st-range" type="range" min="0" max="100" step="1" value={brightnessPercent} style={rangeStyle(brightnessPercent)} aria-label={`${tr('亮度')} · ${displayName}`} aria-valuetext={`${brightnessPercent}%`} title={displayName} onChange={event => { queueControl('brightness', Number(event.target.value) / 100); }} />
             </div>
             <output>{brightnessPercent}%</output>
             <button type="button" className="st-icon-btn st-icon-btn--muted" aria-label={tr('亮度')} onClick={() => setMessage(displayName)}><Glyph name="gear" size={20} /></button>

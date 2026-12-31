@@ -13,10 +13,13 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct HardwareSnapshot {
     pub cpu_temperature_c: Option<f64>,
+    pub cpu_temperature_max_c: Option<f64>,
     pub gpu_temperature_c: Option<f64>,
+    pub gpu_temperature_max_c: Option<f64>,
     pub battery_temperature_c: Option<f64>,
     pub fan_count: Option<u32>,
     pub fan_rpms: Vec<f64>,
+    pub fan_rpm_limits: Vec<f64>,
     pub fan_average_rpm: Option<f64>,
     pub fan_maximum_rpm: Option<f64>,
     pub fan_max_rpm_limit: Option<f64>,
@@ -250,6 +253,7 @@ impl Drop for SmcConnection {
     }
 }
 
+#[cfg(test)]
 fn average_valid(values: impl Iterator<Item = Option<f64>>) -> Option<f64> {
     let mut count = 0_usize;
     let mut total = 0.0_f64;
@@ -266,12 +270,53 @@ fn plausible_temperature(value: f64) -> Option<f64> {
     (-40.0..=150.0).contains(&value).then_some(value)
 }
 
+fn plausible_power(value: f64) -> Option<f64> {
+    (value.is_finite() && (-1000.0..=1000.0).contains(&value)).then_some(value)
+}
+
 #[cfg(target_os = "macos")]
-fn parse_smc_temperatures(connection: &SmcConnection, keys: &[&str]) -> Option<f64> {
-    average_valid(
-        keys.iter()
-            .map(|key| connection.number(key).and_then(plausible_temperature)),
-    )
+fn parse_smc_power(connection: &SmcConnection) -> (Option<f64>, Option<f64>, Option<f64>) {
+    // These are the same live AppleSMC rails shown by the original Status
+    // Trio. `PowerTelemetryData` from ioreg is only refreshed occasionally by
+    // firmware and can stay frozen for seconds (or minutes) while the Mac is
+    // under a steady adapter load. SMC updates these keys roughly once a second.
+    let input = connection
+        .number("PDTR")
+        .and_then(plausible_power)
+        .filter(|value| *value >= 0.0);
+    let system = connection
+        .number("PSTR")
+        .and_then(plausible_power)
+        .filter(|value| *value >= 0.0);
+    let battery = connection.number("PBAT").and_then(plausible_power);
+    (input, system, battery)
+}
+
+fn apply_power_fallback(snapshot: &mut HardwareSnapshot, input: f64, system: f64, battery: f64, adapter: Option<f64>) {
+    if snapshot.input_power_watts.is_none() {
+        snapshot.input_power_watts = Some(input);
+    }
+    if snapshot.system_power_watts.is_none() {
+        snapshot.system_power_watts = Some(system);
+    }
+    // A zero PBAT on some firmware can mean "not reported" rather than no
+    // battery flow. Keep the signed current*voltage fallback for that case,
+    // but never overwrite a real non-zero SMC charging/discharging reading.
+    if snapshot.battery_power_watts.is_none_or(|value| value.abs() < 0.0001) && battery.abs() >= 0.0001 {
+        snapshot.battery_power_watts = Some(battery);
+    }
+    snapshot.adapter_watts = adapter;
+}
+
+#[cfg(target_os = "macos")]
+fn parse_smc_temperatures(connection: &SmcConnection, keys: &[&str]) -> (Option<f64>, Option<f64>) {
+    let readings = keys
+        .iter()
+        .filter_map(|key| connection.number(key).and_then(plausible_temperature))
+        .collect::<Vec<_>>();
+    let average = (!readings.is_empty()).then(|| readings.iter().sum::<f64>() / readings.len() as f64);
+    let maximum = readings.iter().copied().reduce(f64::max);
+    (average, maximum)
 }
 
 #[cfg(target_os = "macos")]
@@ -279,9 +324,16 @@ fn smc_metrics(snapshot: &mut HardwareSnapshot) {
     let Some(connection) = SmcConnection::open() else {
         return;
     };
-    snapshot.cpu_temperature_c = parse_smc_temperatures(&connection, CPU_TEMPERATURE_KEYS);
-    snapshot.gpu_temperature_c = parse_smc_temperatures(&connection, GPU_TEMPERATURE_KEYS);
-    snapshot.battery_temperature_c = parse_smc_temperatures(&connection, BATTERY_TEMPERATURE_KEYS);
+    (
+        snapshot.input_power_watts,
+        snapshot.system_power_watts,
+        snapshot.battery_power_watts,
+    ) = parse_smc_power(&connection);
+    (snapshot.cpu_temperature_c, snapshot.cpu_temperature_max_c) =
+        parse_smc_temperatures(&connection, CPU_TEMPERATURE_KEYS);
+    (snapshot.gpu_temperature_c, snapshot.gpu_temperature_max_c) =
+        parse_smc_temperatures(&connection, GPU_TEMPERATURE_KEYS);
+    (snapshot.battery_temperature_c, _) = parse_smc_temperatures(&connection, BATTERY_TEMPERATURE_KEYS);
     let fan_count = connection
         .number("FNum")
         .and_then(|value| (value >= 0.0).then_some(value as u32));
@@ -305,7 +357,8 @@ fn smc_metrics(snapshot: &mut HardwareSnapshot) {
         }
         snapshot.fan_maximum_rpm = rpms.iter().copied().reduce(f64::max);
         snapshot.fan_average_rpm = (!rpms.is_empty()).then(|| rpms.iter().sum::<f64>() / rpms.len() as f64);
-        snapshot.fan_max_rpm_limit = limits.into_iter().reduce(f64::max);
+        snapshot.fan_rpm_limits = limits;
+        snapshot.fan_max_rpm_limit = snapshot.fan_rpm_limits.iter().copied().reduce(f64::max);
         snapshot.fan_rpms = rpms;
     }
 }
@@ -335,6 +388,24 @@ fn integer_field(text: &str, key: &str) -> Option<i64> {
         .take_while(|character| character.is_ascii_digit() || *character == '-')
         .collect::<String>();
     digits.parse().ok()
+}
+
+/// AppleSmartBattery packs signed telemetry into an unsigned integer. Values
+/// such as BatteryPower and Amperage use two's complement when discharging,
+/// so a positive-only parser would either drop the reading or mistake a large
+/// unsigned value for no data at all.
+fn signed_integer_field(text: &str, key: &str) -> Option<i64> {
+    let needle = format!("\"{key}\"");
+    let start = text.find(&needle)? + needle.len();
+    let value = text[start..].trim_start().strip_prefix('=')?.trim_start();
+    let digits = value
+        .chars()
+        .take_while(|character| character.is_ascii_digit() || *character == '-')
+        .collect::<String>();
+    digits
+        .parse::<i64>()
+        .ok()
+        .or_else(|| digits.parse::<u64>().ok().map(|value| value as i64))
 }
 
 fn parse_gpu_statistics(output: &str) -> Option<(f64, Option<u64>)> {
@@ -373,7 +444,18 @@ fn parse_power_telemetry(output: &str) -> Option<(f64, f64, f64, Option<f64>)> {
     let telemetry = dictionary_slice(output, "PowerTelemetryData")?;
     let input = integer_field(telemetry, "SystemPowerIn")?;
     let system = integer_field(telemetry, "SystemLoad")?;
-    let battery = integer_field(telemetry, "BatteryPower").unwrap_or(0);
+    let battery = signed_integer_field(telemetry, "BatteryPower").unwrap_or(0);
+    // Some firmware revisions leave BatteryPower at zero while the battery is
+    // actually supplying power. Fall back to the top-level current * voltage
+    // only in that case; a true zero remains zero.
+    let battery = if battery == 0 {
+        signed_integer_field(output, "Amperage")
+            .zip(integer_field(output, "Voltage"))
+            .map(|(amps_ma, volts_mv)| amps_ma.saturating_mul(volts_mv) / 1000)
+            .unwrap_or(0)
+    } else {
+        battery
+    };
     let adapter = dictionary_slice(output, "AdapterDetails")
         .and_then(|details| integer_field(details, "Watts"))
         .filter(|value| *value > 0)
@@ -628,10 +710,7 @@ pub fn snapshot() -> HardwareSnapshot {
     if let Some(output) = ioreg_output("/usr/sbin/ioreg", &["-rn", "AppleSmartBattery", "-d", "1", "-w0"])
         && let Some((input, system, battery, adapter)) = parse_power_telemetry(&output)
     {
-        snapshot.input_power_watts = Some(input);
-        snapshot.system_power_watts = Some(system);
-        snapshot.battery_power_watts = Some(battery);
-        snapshot.adapter_watts = adapter;
+        apply_power_fallback(&mut snapshot, input, system, battery, adapter);
     }
     snapshot.sleep_disabled = command_text("/usr/bin/pmset", &["-g"])
         .as_deref()
@@ -652,6 +731,39 @@ mod tests {
         assert_eq!(decode_numeric(type_code(*b"ui8 "), &[1]), Some(1.0));
         assert_eq!(decode_numeric(type_code(*b"sp78"), &[0x2a, 0x80]), Some(42.5));
         assert_eq!(decode_numeric(type_code(*b"bad "), &[1, 2, 3, 4]), None);
+    }
+
+    #[test]
+    fn decodes_live_smc_power_rails_as_floats() {
+        // Captured from PDTR, PSTR and PBAT while the original Status Trio was
+        // displaying 23.4 W charger input and 27.9 W system load.
+        let input = decode_numeric(type_code(*b"flt "), &[0x0b, 0xf7, 0xba, 0x41]).and_then(plausible_power);
+        let system = decode_numeric(type_code(*b"flt "), &[0xab, 0x18, 0xdf, 0x41]).and_then(plausible_power);
+        let battery = decode_numeric(type_code(*b"flt "), &[0x00, 0x00, 0x00, 0x00]).and_then(plausible_power);
+        assert!((input.unwrap() - 23.3706).abs() < 0.001);
+        assert!((system.unwrap() - 27.8870).abs() < 0.001);
+        assert_eq!(battery, Some(0.0));
+        assert_eq!(plausible_power(f64::NAN), None);
+    }
+
+    #[test]
+    fn smc_power_takes_precedence_over_stale_ioreg_telemetry() {
+        let mut snapshot = HardwareSnapshot {
+            input_power_watts: Some(23.3706),
+            system_power_watts: Some(27.8870),
+            battery_power_watts: Some(0.0),
+            ..HardwareSnapshot::default()
+        };
+        apply_power_fallback(&mut snapshot, 17.33, 17.33, -8.25, Some(68.0));
+        assert_eq!(snapshot.input_power_watts, Some(23.3706));
+        assert_eq!(snapshot.system_power_watts, Some(27.8870));
+        // SMC reports no battery flow while the fallback sees discharge:
+        // retain the fallback for that ambiguous zero.
+        assert_eq!(snapshot.battery_power_watts, Some(-8.25));
+        assert_eq!(snapshot.adapter_watts, Some(68.0));
+        snapshot.battery_power_watts = Some(12.5);
+        apply_power_fallback(&mut snapshot, 17.33, 17.33, -8.25, Some(68.0));
+        assert_eq!(snapshot.battery_power_watts, Some(12.5));
     }
 
     #[test]
@@ -693,6 +805,28 @@ mod tests {
         let output = r#""AdapterDetails" = {"Watts"=68,"Name"="70W USB-C Power Adapter "}
         "PowerTelemetryData" = {"SystemPowerIn"=11044,"SystemLoad"=11044,"BatteryPower"=0}"#;
         assert_eq!(parse_power_telemetry(output), Some((11.044, 11.044, 0.0, Some(68.0))));
+    }
+
+    #[test]
+    fn parses_packed_negative_battery_power_as_discharge() {
+        let output = r#""AdapterDetails" = {"Watts"=68}
+        "Voltage"=12445
+        "PowerTelemetryData" = {"SystemPowerIn"=503,"SystemLoad"=29043,"BatteryPower"=18446744073709523076}"#;
+        let (input, system, battery, adapter) = parse_power_telemetry(output).expect("telemetry");
+        assert_eq!(input, 0.503);
+        assert_eq!(system, 29.043);
+        assert!((battery + 28.54).abs() < 0.0001, "battery={battery}");
+        assert_eq!(adapter, Some(68.0));
+    }
+
+    #[test]
+    fn derives_battery_discharge_when_battery_power_is_missing() {
+        let output = r#""AdapterDetails" = {"Watts"=68}
+        "Voltage"=12445
+        "Amperage"=18446744073709548982
+        "PowerTelemetryData" = {"SystemPowerIn"=503,"SystemLoad"=29043,"BatteryPower"=0}"#;
+        let (_, _, battery, _) = parse_power_telemetry(output).expect("telemetry");
+        assert!((battery + 32.780).abs() < 0.001, "battery={battery}");
     }
 
     #[test]

@@ -1238,6 +1238,7 @@ export const ptBR: Catalog = {
   "已请求立即充满电": "Carregamento até 100% solicitado",
   "充电器输入": "Entrada do carregador",
   "未在充电": "Não está carregando",
+  "放电中": "Descarregando",
   "已连接电源": "Conectado à energia",
   "使用电池": "Na bateria",
   "已开启": "Ligado",

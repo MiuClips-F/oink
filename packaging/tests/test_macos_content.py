@@ -82,10 +82,10 @@ class MacLocalizations(unittest.TestCase):
             info = {**DECLARATIONS, **STRINGS['en']}
             self.assertEqual(list(STRINGS), DECLARATIONS['CFBundleLocalizations'])
             for language in ['zh-Hans', 'zh-Hant', 'ja', 'ko', 'pt-BR']:
-                for key in ['NSAudioCaptureUsageDescription', 'NSLocalNetworkUsageDescription']:
+                for key in ['NSAudioCaptureUsageDescription', 'NSLocalNetworkUsageDescription', 'NSBluetoothAlwaysUsageDescription']:
                     self.assertNotEqual(STRINGS['en'][key], STRINGS[language][key])
                 self.assertEqual(set(STRINGS[language]), set(STRINGS['en']))
-            for key in ['NSAudioCaptureUsageDescription', 'NSMicrophoneUsageDescription', 'NSLocalNetworkUsageDescription']:
+            for key in ['NSAudioCaptureUsageDescription', 'NSMicrophoneUsageDescription', 'NSLocalNetworkUsageDescription', 'NSBluetoothAlwaysUsageDescription']:
                 self.assertNotEqual(STRINGS['zh-Hans'][key], STRINGS['zh-Hant'][key])
             with self.assertRaisesRegex(RuntimeError, 'fallback'):
                 C.verify_localizations(bundle, {**info, 'NSLocalNetworkUsageDescription': 'wrong'}, True)

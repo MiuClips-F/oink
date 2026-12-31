@@ -12,5 +12,7 @@
   <array><string>en</string><string>zh-Hans</string><string>zh-Hant</string><string>ja</string><string>ko</string><string>pt-BR</string></array>
   <key>LSUIElement</key>
   <true/>
+  <key>NSBluetoothAlwaysUsageDescription</key>
+  <string>Oink shows Bluetooth connection status and connects or disconnects your paired devices when you ask.</string>
 </dict>
 </plist>

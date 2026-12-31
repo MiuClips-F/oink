@@ -117,6 +117,101 @@ thread_local! {
     static MENU: RefCell<Option<Menu>> = const { RefCell::new(None) };
     static TRACKED_MENU: RefCell<Option<Retained<objc2_app_kit::NSMenu>>> = const { RefCell::new(None) };
     static SHOW_AFTER_MENU: Cell<bool> = const { Cell::new(false) };
+    static POPUP_PID: Cell<i32> = const { Cell::new(0) };
+}
+
+fn status_popover_helper_path() -> Option<std::path::PathBuf> {
+    let executable = std::env::current_exe().ok()?;
+    let helper = executable
+        .parent()?
+        .parent()?
+        .join("Helpers")
+        .join("oink-status-popover");
+    helper.is_file().then_some(helper)
+}
+
+fn close_status_popover() {
+    let pid = POPUP_PID.with(|slot| slot.replace(0));
+    if pid > 0 {
+        // SAFETY: pid is the direct child spawned by `open_status_popover`;
+        // SIGTERM asks that helper to exit and its owner thread reaps it.
+        unsafe {
+            libc::kill(pid, libc::SIGTERM);
+        }
+    }
+}
+
+/// Launch Oink's own rendered status popover below the single NSStatusItem.
+///
+/// The popover is a separate AppKit/SwiftUI process so the backend event loop
+/// stays free for screen sharing and device traffic. Snapshots arrive through a
+/// private pipe as one JSON object per line. Clicking the status item again (or
+/// clicking outside the panel) closes it; the backend remains the only owner
+/// of the status item itself.
+fn open_status_popover(anchor_x: f64, anchor_top: f64) -> bool {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let Some(helper) = status_popover_helper_path() else {
+        return false;
+    };
+    crate::status_trio::warm();
+    let version = format!(
+        "{} ({})",
+        option_env!("OINK_RELEASE_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")),
+        option_env!("OINK_RELEASE_BUILD").unwrap_or("dev")
+    );
+    let mut child = match Command::new(&helper)
+        .arg("--anchor-x")
+        .arg(format!("{anchor_x:.1}"))
+        .arg("--anchor-top")
+        .arg(format!("{anchor_top:.1}"))
+        .arg("--version")
+        .arg(&version)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(error) => {
+            tracing::warn!(%error, "could not launch Oink status popover helper");
+            return false;
+        }
+    };
+    let Some(mut input) = child.stdin.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return false;
+    };
+    let pid = child.id() as i32;
+    POPUP_PID.with(|slot| slot.set(pid));
+    std::thread::spawn(move || {
+        let mut last_attempt: Option<Instant> = None;
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) | Err(_) => break,
+                Ok(None) => {}
+            }
+            if last_attempt.is_none_or(|time| time.elapsed() >= crate::status_trio::POPOVER_REFRESH_INTERVAL) {
+                last_attempt = Some(Instant::now());
+                let snapshot = crate::status_trio::live_snapshot_json();
+                if writeln!(input, "{snapshot}").and_then(|_| input.flush()).is_err() {
+                    break;
+                }
+            }
+            // Reap promptly after the helper dismisses itself; otherwise a
+            // fast reopen could briefly observe the old exited child.
+            std::thread::sleep(Duration::from_millis(60));
+        }
+        let _ = child.wait();
+        POPUP_PID.with(|slot| {
+            if slot.get() == pid {
+                slot.set(0);
+            }
+        });
+    });
+    true
 }
 
 define_class!(
@@ -212,6 +307,7 @@ define_class!(
             let app = NSApplication::sharedApplication(mtm);
             let Some(event) = app.currentEvent() else { return };
             if status_double_click(&event, sender) {
+                close_status_popover();
                 let tracked = TRACKED_MENU.with(|slot| slot.borrow().clone());
                 if let Some(menu) = tracked {
                     // A reentrant button action must finish native tracking
@@ -222,6 +318,34 @@ define_class!(
                     request_window();
                 }
                 return;
+            }
+            // Left click opens Oink's own rendered Status Trio-style dashboard.
+            // Right click retains the native Oink control menu (device, mouse,
+            // keyboard, audio and application actions). If the optional helper
+            // is not installed, left click falls back to that native menu too.
+            if !matches!(event.r#type(), NSEventType::RightMouseUp) {
+                let existing = POPUP_PID.with(Cell::get);
+                if existing > 0 {
+                    // SAFETY: signal 0 only checks whether the helper is alive.
+                    let alive = unsafe { libc::kill(existing, 0) == 0 };
+                    if alive {
+                        close_status_popover();
+                        return;
+                    }
+                    POPUP_PID.with(|slot| slot.set(0));
+                }
+                if let Some(window) = sender.window() {
+                    let frame = window.frame();
+                    let anchor_x = frame.origin.x + frame.size.width / 2.0;
+                    let anchor_top = frame.origin.y;
+                    if open_status_popover(anchor_x, anchor_top) {
+                        return;
+                    }
+                }
+            } else {
+                // A right click replaces the dashboard with Oink's native
+                // control menu rather than leaving two panels layered.
+                close_status_popover();
             }
             if let Ok(node) = super::node()
                 && let Ok(view) = node.device_cards() {
@@ -304,7 +428,10 @@ impl Delegate {
         if let Some(button) = status_item.button(mtm) {
             let initial = status_trio_status_icon(
                 &crate::status_icon::StatusIconState::default(),
-                crate::appearance::system_dark(mtm),
+                // The original artwork uses white glyphs against the menu
+                // bar's dark wallpaper; system_dark reports the app's Aqua
+                // theme rather than the contrast of that backdrop.
+                true,
             );
             button.setImage(Some(&initial));
             button.setImagePosition(NSCellImagePosition::ImageLeft);
@@ -327,24 +454,28 @@ impl Delegate {
         // Match Status Trio's composite live icon: battery ring, centre
         // network glyph and four volume dots, refreshed in the background.
         std::thread::spawn(|| {
+            let mut rendered: Option<crate::status_icon::StatusIconState> = None;
             loop {
                 let state = crate::status_trio::menu_bar_icon_state();
                 let wait = if state.battery_percent.is_none() && state.volume_percent.is_none() {
                     Duration::from_millis(800)
                 } else {
-                    on_main(move || {
-                        let mtm = MainThreadMarker::new().expect("AppKit main thread");
-                        let image = status_trio_status_icon(&state, crate::appearance::system_dark(mtm));
-                        MENU.with(|slot| {
-                            if let Some(menu) = slot.borrow().as_ref()
-                                && let Some(button) = menu.status_item.button(mtm)
-                            {
-                                button.setTitle(&NSString::from_str(""));
-                                button.setImage(Some(&image));
-                                button.setImagePosition(NSCellImagePosition::ImageLeft);
-                            }
+                    if rendered.as_ref() != Some(&state) {
+                        rendered = Some(state.clone());
+                        on_main(move || {
+                            let mtm = MainThreadMarker::new().expect("AppKit main thread");
+                            let image = status_trio_status_icon(&state, true);
+                            MENU.with(|slot| {
+                                if let Some(menu) = slot.borrow().as_ref()
+                                    && let Some(button) = menu.status_item.button(mtm)
+                                {
+                                    button.setTitle(&NSString::from_str(""));
+                                    button.setImage(Some(&image));
+                                    button.setImagePosition(NSCellImagePosition::ImageLeft);
+                                }
+                            });
                         });
-                    });
+                    }
                     Duration::from_secs(2)
                 };
                 std::thread::sleep(wait);

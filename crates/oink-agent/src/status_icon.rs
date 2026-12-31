@@ -12,6 +12,8 @@ use std::io::Cursor;
 pub struct StatusIconState {
     pub battery_percent: Option<f32>,
     pub battery_plugged: bool,
+    /// Actively increasing charge, as opposed to merely connected to power.
+    pub battery_charging: bool,
     pub network_connected: bool,
     pub network_is_wifi: bool,
     pub volume_percent: Option<f32>,
@@ -23,6 +25,7 @@ impl Default for StatusIconState {
         Self {
             battery_percent: None,
             battery_plugged: false,
+            battery_charging: false,
             network_connected: false,
             network_is_wifi: false,
             volume_percent: None,
@@ -46,7 +49,9 @@ impl StatusIconState {
             Some(value) => format!(
                 "电池 {:.0}%（{}）",
                 value.clamp(0.0, 100.0),
-                if self.battery_plugged {
+                if self.battery_charging {
+                    "正在充电"
+                } else if self.battery_plugged {
                     "已连接电源"
                 } else {
                     "使用电池"
@@ -173,6 +178,31 @@ fn sd_plug(p: (f64, f64)) -> f64 {
     prongs.min(body).min(stem)
 }
 
+/// Filled lightning bolt shown above the network glyph while the battery is
+/// charging.  The polygon follows the compact zig-zag used in the original
+/// menu-bar artwork; supersampling in `render_rgba` smooths its diagonal edges.
+fn in_lightning_bolt(p: (f64, f64)) -> bool {
+    const POLYGON: [(f64, f64); 6] = [
+        (13.55, 0.25),
+        (8.85, 5.05),
+        (11.65, 5.05),
+        (10.25, 8.65),
+        (15.45, 3.45),
+        (12.45, 3.45),
+    ];
+    let mut inside = false;
+    let mut previous = POLYGON.len() - 1;
+    for current in 0..POLYGON.len() {
+        let (xi, yi) = POLYGON[current];
+        let (xj, yj) = POLYGON[previous];
+        if (yi > p.1) != (yj > p.1) && p.0 < (xj - xi) * (p.1 - yi) / (yj - yi) + xi {
+            inside = !inside;
+        }
+        previous = current;
+    }
+    inside
+}
+
 fn sd_network_glyph(p: (f64, f64)) -> f64 {
     let stroke = 0.52;
     let left = sd_segment(p, (9.4, 10.15), (7.0, 12.75), stroke).min(sd_segment(p, (7.0, 12.75), (9.4, 15.45), stroke));
@@ -195,7 +225,16 @@ fn volume_dot_centers() -> [(f64, f64); 4] {
     })
 }
 
-fn sample_color(point: (f64, f64), state: &StatusIconState, colors: &Palette) -> Option<Rgb> {
+fn sample_color(rendered: (f64, f64), state: &StatusIconState, colors: &Palette) -> Option<Rgb> {
+    // Keep the complete ring and glyph inset from the 24 pt image edges.
+    // The charging bolt and plug previously reached within 0.1 pt of the top
+    // and were clipped by the menu-bar boundary at some backing scales. Map
+    // output coordinates into the original artwork with a small optical inset;
+    // the two horizontal and vertical scales differ by only 1%.
+    let point = (
+        12.0 + (rendered.0 - 12.0) / 0.96,
+        12.0 + (rendered.1 - 12.0 - 0.35) / 0.95,
+    );
     let center = (12.0, 12.0);
     let ring_radius = 10.25;
     let ring_half_width = 0.78;
@@ -237,7 +276,9 @@ fn sample_color(point: (f64, f64), state: &StatusIconState, colors: &Palette) ->
         }
     }
 
-    if state.battery_plugged && sd_plug(point) < 0.0 {
+    if state.battery_charging && in_lightning_bolt(point) {
+        color = Some(colors.foreground);
+    } else if state.battery_plugged && !state.battery_charging && sd_plug(point) < 0.0 {
         color = Some(colors.foreground);
     }
     if sd_network_glyph(point) < 0.0 {
@@ -324,6 +365,7 @@ mod tests {
         let state = StatusIconState {
             battery_percent: Some(80.0),
             battery_plugged: true,
+            battery_charging: false,
             network_connected: true,
             network_is_wifi: false,
             volume_percent: Some(50.0),
@@ -340,6 +382,7 @@ mod tests {
         let state = StatusIconState {
             battery_percent: Some(80.0),
             battery_plugged: true,
+            battery_charging: false,
             network_connected: true,
             network_is_wifi: false,
             volume_percent: Some(50.0),
@@ -363,16 +406,94 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "writes a local preview image for visual inspection"]
-    fn preview_png() {
-        let state = StatusIconState {
-            battery_percent: Some(80.0),
+    fn charging_replaces_plug_with_white_lightning() {
+        let mut state = StatusIconState {
+            battery_percent: Some(93.0),
             battery_plugged: true,
+            battery_charging: true,
             network_connected: true,
             network_is_wifi: false,
             volume_percent: Some(50.0),
             muted: false,
         };
-        std::fs::write("/tmp/oink-status-icon-preview.png", render_png(240, &state, false)).unwrap();
+        assert!(state.accessibility_description().starts_with("电池 93%（正在充电）"));
+        let rgba = render_rgba(48, &state, true);
+        // The lightning body at the top centre is bright; the plug-on-power
+        // variant is absent in this state.
+        let bright_in_top_band = |pixels: &[u8]| {
+            (0..13).any(|y| {
+                (0..48).any(|x| {
+                    let i = ((y * 48 + x) * 4) as usize;
+                    pixels[i + 3] > 220 && pixels[i] > 210 && pixels[i + 1] > 210
+                })
+            })
+        };
+        assert!(
+            bright_in_top_band(&rgba),
+            "white lightning is visible above the network glyph"
+        );
+        // (21, 3) samples the left plug prong after the optical inset.
+        assert_eq!(
+            rgba[((3 * 48 + 21) * 4 + 3) as usize],
+            0,
+            "plug is not drawn while charging"
+        );
+        state.battery_charging = false;
+        let plugged = render_rgba(48, &state, true);
+        assert!(
+            plugged[((3 * 48 + 21) * 4 + 3) as usize] > 220,
+            "white plug prong appears after charging stops"
+        );
+    }
+
+    #[test]
+    fn artwork_stays_inside_menu_bar_safe_area() {
+        for charging in [false, true] {
+            let state = StatusIconState {
+                battery_percent: Some(80.0),
+                battery_plugged: true,
+                battery_charging: charging,
+                network_connected: true,
+                network_is_wifi: false,
+                volume_percent: Some(100.0),
+                muted: false,
+            };
+            let rgba = render_rgba(48, &state, true);
+            let (mut left, mut right, mut top, mut bottom) = (48_u32, 0_u32, 48_u32, 0_u32);
+            for y in 0..48 {
+                for x in 0..48 {
+                    if rgba[((y * 48 + x) * 4 + 3) as usize] > 0 {
+                        left = left.min(x);
+                        right = right.max(x);
+                        top = top.min(y);
+                        bottom = bottom.max(y);
+                    }
+                }
+            }
+            // Two transparent pixels on every edge at 2x keep every antialiased
+            // piece inside the 24 pt canvas (44 px of artwork at most).
+            assert_eq!((left, right, top, bottom), (2, 45, 2, 45), "charging={charging}");
+        }
+    }
+
+    #[test]
+    #[ignore = "writes a local preview image for visual inspection"]
+    fn preview_png() {
+        let mut state = StatusIconState {
+            battery_percent: Some(80.0),
+            battery_plugged: true,
+            battery_charging: false,
+            network_connected: true,
+            network_is_wifi: false,
+            volume_percent: Some(50.0),
+            muted: false,
+        };
+        std::fs::write("/tmp/oink-status-icon-preview.png", render_png(240, &state, true)).unwrap();
+        state.battery_charging = true;
+        std::fs::write(
+            "/tmp/oink-status-icon-charging-preview.png",
+            render_png(240, &state, true),
+        )
+        .unwrap();
     }
 }

@@ -1234,6 +1234,7 @@ export const en = {
   "已请求立即充满电": "Requested Charge to Full Now",
   "充电器输入": "Charger input",
   "未在充电": "Not charging",
+  "放电中": "Discharging",
   "已连接电源": "Connected to power",
   "使用电池": "On battery",
   "已开启": "On",

@@ -9,6 +9,7 @@ STRINGS = {
         'NSAudioCaptureUsageDescription': 'Oink shares system audio with your selected devices.',
         'NSMicrophoneUsageDescription': 'Oink shares your microphone only while another device uses it.',
         'NSLocalNetworkUsageDescription': 'Oink discovers and connects your devices on the local network.',
+        'NSBluetoothAlwaysUsageDescription': 'Oink shows Bluetooth connection status and connects or disconnects your paired devices when you ask.',
     },
     'zh-Hans': {
         'CFBundleName': 'Oink',
@@ -16,6 +17,7 @@ STRINGS = {
         'NSAudioCaptureUsageDescription': 'Oink 与你选择的设备共享系统音频。',
         'NSMicrophoneUsageDescription': 'Oink 仅在其他设备使用时共享你的麦克风。',
         'NSLocalNetworkUsageDescription': 'Oink 在局域网中发现并连接你的设备。',
+        'NSBluetoothAlwaysUsageDescription': 'Oink 显示蓝牙连接状态，并仅在你操作时连接或断开已配对设备。',
     },
     'zh-Hant': {
         'CFBundleName': 'Oink',
@@ -23,6 +25,7 @@ STRINGS = {
         'NSAudioCaptureUsageDescription': 'Oink 與你選擇的裝置共享系統音訊。',
         'NSMicrophoneUsageDescription': 'Oink 僅在其他裝置使用時共享你的麥克風。',
         'NSLocalNetworkUsageDescription': 'Oink 在區域網路中尋找並連線你的裝置。',
+        'NSBluetoothAlwaysUsageDescription': 'Oink 顯示藍牙連線狀態，並僅在你操作時連線或中斷已配對裝置。',
     },
     'ja': {
         'CFBundleName': 'Oink',
@@ -30,6 +33,7 @@ STRINGS = {
         'NSAudioCaptureUsageDescription': 'Oink は、選択したデバイスとシステムオーディオを共有します。',
         'NSMicrophoneUsageDescription': 'Oink は、他のデバイスが使用している間だけマイクを共有します。',
         'NSLocalNetworkUsageDescription': 'Oink は、ローカルネットワーク上のデバイスを検出して接続します。',
+        'NSBluetoothAlwaysUsageDescription': 'Oink は Bluetooth の接続状態を表示し、操作したときだけペアリング済みデバイスを接続または切断します。',
     },
     'ko': {
         'CFBundleName': 'Oink',
@@ -37,6 +41,7 @@ STRINGS = {
         'NSAudioCaptureUsageDescription': 'Oink는 선택한 기기와 시스템 오디오를 공유합니다.',
         'NSMicrophoneUsageDescription': 'Oink는 다른 기기가 사용하는 동안에만 마이크를 공유합니다.',
         'NSLocalNetworkUsageDescription': 'Oink는 로컬 네트워크에서 기기를 찾아 연결합니다.',
+        'NSBluetoothAlwaysUsageDescription': 'Oink는 Bluetooth 연결 상태를 표시하고 사용자가 요청할 때만 페어링된 기기를 연결하거나 연결을 끊습니다.',
     },
     'pt-BR': {
         'CFBundleName': 'Oink',
@@ -44,6 +49,7 @@ STRINGS = {
         'NSAudioCaptureUsageDescription': 'O Oink compartilha o áudio do sistema com os dispositivos que você escolher.',
         'NSMicrophoneUsageDescription': 'O Oink compartilha seu microfone somente enquanto outro dispositivo o usa.',
         'NSLocalNetworkUsageDescription': 'O Oink encontra e conecta seus dispositivos na rede local.',
+        'NSBluetoothAlwaysUsageDescription': 'O Oink mostra o status do Bluetooth e conecta ou desconecta seus dispositivos pareados somente quando você pedir.',
     },
 }
 

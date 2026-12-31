@@ -6,6 +6,7 @@ dist/
 __pycache__/
 *.log
 native/airpods/build/
+native/status-popover/build/
 
 # OS / editor
 .DS_Store
